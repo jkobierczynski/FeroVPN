@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  real-networkmanager:
+    name: NetworkManager on ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:22.04 # NetworkManager 1.36, the oldest supported version
+            install: &apt >-
+              apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends
+              dbus iproute2 network-manager network-manager-openvpn network-manager-openconnect
+          - image: ubuntu:24.04
+            install: *apt
+          - image: debian:stable
+            install: *apt
+          - image: fedora:latest
+            install: >-
+              dnf install -qy dbus-daemon iproute util-linux NetworkManager NetworkManager-openvpn
+              NetworkManager-openconnect
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build a static test program that runs on every distribution
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+          cargo test --locked --target x86_64-unknown-linux-musl -p ferovpn-nm --test real_nm \
+            --no-run --message-format=json | jq -r '.executable // empty' > test-program
+      - run: sudo modprobe wireguard
+      - name: Run the round-trip tests
+        env:
+          INSTALL: ${{ matrix.install }}
+        run: |
+          docker run --rm --privileged -v "$PWD:$PWD" -w "$PWD" \
+            -e FEROVPN_NM_PROFILES="$PWD/crates/ferovpn-nm/tests/profiles" \
+            ${{ matrix.image }} bash -ec "
+              ($INSTALL) >/dev/null
+              NetworkManager --version
+              scripts/with-private-nm.sh $(cat test-program) --ignored --test-threads=1 --nocapture"
