@@ -1,0 +1,40 @@
+[connection]
+id=handmade-openconnect
+uuid=0f6b9c1e-3d0a-4a54-9f0e-6a3f1c2b7d10
+type=vpn
+autoconnect=false
+permissions=user:root:;
+
+[vpn]
+service-type=org.freedesktop.NetworkManager.openconnect
+gateway=vpn.example.com
+protocol=gp
+cookie-flags=2
+gwcert-flags=2
+gateway-flags=2
+a-key-from-the-future=must survive; even = this
+form:main:username=jdoe
+
+[vpn-secrets]
+form:main:password=first secret
+form:main:pin=second secret
+
+[ipv4]
+method=auto
+address1=10.40.0.2/24,10.40.0.1
+dns=10.40.0.53;10.40.0.54;
+dns-search=corp.example.com;
+ignore-auto-dns=true
+never-default=true
+route1=192.168.40.0/24,10.40.0.1,50
+route2=172.16.0.0/12
+
+[ipv6]
+method=auto
+address1=fd40::2/64
+dns=fd40::53;
+route1=fd41::/48
+
+[user]
+org.example.team=network
+org.example.ticket=OPS-1234
