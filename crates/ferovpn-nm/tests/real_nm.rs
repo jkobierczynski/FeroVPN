@@ -131,6 +131,15 @@ impl Daemon {
         NetworkManager::new(self.bus.clone())
     }
 
+    /// NetworkManager before 1.42 knows DNS servers in the old form only.
+    async fn has_dns_data(&self) -> bool {
+        let path = "/org/freedesktop/NetworkManager";
+        let proxy = zbus::Proxy::new(&self.bus, NM, path, NM).await.unwrap();
+        let version: String = proxy.get_property("Version").await.unwrap();
+        let mut parts = version.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+        (parts.next(), parts.next()) >= (Some(1), Some(42))
+    }
+
     async fn path(&self, uuid: &str) -> OwnedObjectPath {
         let path = "/org/freedesktop/NetworkManager/Settings";
         let interface = "org.freedesktop.NetworkManager.Settings";
@@ -213,9 +222,12 @@ async fn check_openvpn(uuid: &str) {
     daemon.check(uuid, vpn_data("mssfix", "1300"), &["vpn.data.mssfix"]).await;
     daemon.check(uuid, Edit::UnsetVpnData { key: "mssfix".into() }, &["vpn.data.mssfix"]).await;
     daemon.check(uuid, set("connection", "id", "renamed"), &["connection.id"]).await;
-    daemon
-        .check(uuid, set("ipv4", "dns-data", vec!["9.9.9.9"]), &["ipv4.dns", "ipv4.dns-data"])
-        .await;
+    if daemon.has_dns_data().await {
+        let expected = ["ipv4.dns", "ipv4.dns-data"];
+        daemon.check(uuid, set("ipv4", "dns-data", vec!["9.9.9.9"]), &expected).await;
+    } else {
+        daemon.check(uuid, set("ipv4", "dns", vec![0x09090909u32]), &["ipv4.dns"]).await;
+    }
     let secret = Edit::SetVpnSecret { key: "cert-pass".into(), value: "changed".into() };
     daemon.check(uuid, secret, &["vpn.secrets.cert-pass"]).await;
 }
