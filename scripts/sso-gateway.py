@@ -27,6 +27,7 @@ import secrets
 import socket
 import ssl
 import struct
+import subprocess
 import threading
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -96,41 +97,16 @@ def ocserv_connection():
 
 def ocserv_login():
     """Logs in to ocserv as a client would and returns the session cookie."""
-    with ocserv_connection() as connection:
-        stream = connection.makefile("rb")
-        cookies = {}
-        start = '<config-auth client="vpn" type="init"><version who="vpn">v9</version></config-auth>'
-        answer = '<config-auth client="vpn" type="auth-reply"><auth>{}</auth></config-auth>'
-        for path, body in [
-            ("/", start),
-            ("/auth", answer.format(f"<username>{USER}</username><group_list>office</group_list>")),
-            ("/auth", answer.format(f"<password>{PASSWORD}</password>")),
-        ]:
-            body = '<?xml version="1.0" encoding="UTF-8"?>\n' + body
-            lines = [
-                f"POST {path} HTTP/1.1",
-                "Host: vpn.test",
-                "User-Agent: Open AnyConnect VPN Agent v9",
-                "X-Aggregate-Auth: 1",
-                "X-Transcend-Version: 1",
-                f"Content-Length: {len(body.encode())}",
-            ]
-            if cookies:
-                lines.append("Cookie: " + "; ".join(f"{k}={v}" for k, v in cookies.items()))
-            connection.sendall("\r\n".join(lines).encode() + b"\r\n\r\n" + body.encode())
-            status = stream.readline().decode()
-            length = 0
-            while (line := stream.readline().decode("latin-1").strip()) != "":
-                name, _, value = line.partition(":")
-                if name.lower() == "set-cookie":
-                    key, _, cookie = value.strip().split(";")[0].partition("=")
-                    cookies[key] = cookie
-                elif name.lower() == "content-length":
-                    length = int(value)
-            stream.read(length)
-            if " 200 " not in status:
-                raise RuntimeError(f"ocserv answered {status.strip()} on {path}")
-        return cookies["webvpn"]
+    command = ["openconnect", "--cookieonly", "--no-external-auth", "--no-proxy"]
+    command += ["--cafile", arguments.ca, "--authgroup", "office", "--user", USER]
+    command += ["--passwd-on-stdin", "https://vpn.test"]
+    environment = {**os.environ, "LC_ALL": "C.UTF-8"}
+    login = subprocess.run(
+        command, input=f"{PASSWORD}\n", capture_output=True, encoding="utf-8", env=environment
+    )
+    if login.returncode != 0:
+        raise RuntimeError(f"cannot log in to ocserv: {login.stderr}")
+    return login.stdout.strip().removeprefix("webvpn=")
 
 
 def login_form(request):
