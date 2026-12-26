@@ -26,6 +26,7 @@ root=${FEROVPN_NM_ROOT:-}
 work=$(mktemp -d)
 pids=()
 mkdir "$work/none"
+chmod 0711 "$work" # VPN plugins reach the bus as users of their own
 cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     wait 2>/dev/null || true
@@ -37,6 +38,9 @@ cleanup() {
 trap cleanup EXIT
 
 ip link set lo up
+# With a writable /sys the daemon waits for udev, which knows nothing about interfaces
+# in this namespace, and leaves them unmanaged.
+mount -t sysfs -o ro sysfs /sys
 # Ubuntu's NetworkManager stores profiles under /etc/netplan, so that is covered too.
 for dir in /etc/NetworkManager /var/lib/NetworkManager /run/NetworkManager /etc/netplan /run/netplan; do
     [[ -d $root$dir ]] || { [[ $dir != /etc/* ]] && mkdir -p "$root$dir"; } || continue
@@ -89,7 +93,9 @@ dbus-daemon --config-file="$work/bus.conf" --nofork --nopidfile 2>"$work/bus.log
 pids+=($!)
 for _ in $(seq 100); do [[ -S $work/bus ]] && break; sleep 0.05; done
 
-"${nm[@]}" --no-daemon --config="$work/nm.conf" --config-dir="$work/none" \
+# The real daemon does not see a user's proxy settings either.
+env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+    "${nm[@]}" --no-daemon --config="$work/nm.conf" --config-dir="$work/none" \
     --system-config-dir="$work/none" >"$FEROVPN_NM_LOG" 2>&1 &
 pids+=($!)
 for _ in $(seq 100); do
