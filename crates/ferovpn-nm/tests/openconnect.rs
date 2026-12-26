@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::Ipv6Addr;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -102,16 +103,23 @@ impl Profile {
         let uuid = output.split_once('(').unwrap().1.split_once(')').unwrap().0;
         Self(uuid.to_owned())
     }
-
-    fn stored_secrets(&self) -> String {
-        run("nmcli", &["-s", "-g", "vpn.secrets", "connection", "show", &self.0]).1
-    }
 }
 
 impl Drop for Profile {
     fn drop(&mut self) {
         run("nmcli", &["connection", "delete", &self.0]);
     }
+}
+
+/// Whether NetworkManager has written this anywhere. Asking the daemon is not enough,
+/// because since 1.58 it also shows what it only remembers.
+fn on_disk(text: &str) -> bool {
+    let mut grep = Command::new("grep");
+    let places = ["/etc/NetworkManager", "/etc/netplan", "/run/NetworkManager"];
+    let places = places.iter().filter(|place| Path::new(place).exists());
+    let status = grep.args(["-rqF", "--", text]).args(places).status().unwrap();
+    assert!(matches!(status.code(), Some(0 | 1)), "cannot read NetworkManager's files");
+    status.success()
 }
 
 /// Kills the program when the test ends.
@@ -135,7 +143,7 @@ async fn check_tunnel(host: &str, address: &str, session: Session) {
     let nm = NetworkManager::system().await.unwrap();
     nm.connect(&profile.0, session).await.unwrap();
     assert!(reachable(address), "no traffic through the tunnel");
-    assert_eq!(profile.stored_secrets().trim(), "");
+    assert!(!on_disk("webvpn") && !on_disk("pin-sha256"), "the session was stored");
     assert!(run("nmcli", &["connection", "down", &profile.0]).0);
     assert!(!reachable(address));
 }
@@ -233,8 +241,9 @@ impl CarelessAgent {
         _hints: Vec<String>,
         _flags: u32,
     ) -> Settings {
-        let secrets = [("cookie", "c"), ("gateway", "https://vpn.test/"), ("gwcert", "sha256:x")]
-            .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let secrets =
+            [("cookie", "webvpn"), ("gateway", "https://vpn.test/"), ("gwcert", "pin-sha256")]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()));
         let secrets = OwnedVariant::from(BTreeMap::from(secrets));
         Settings([("vpn".into(), [("secrets".into(), secrets)].into())].into())
     }
@@ -258,8 +267,7 @@ async fn session_stays_off_the_disk() {
     bus.call_method(service, manager, interface, "Register", &("careless",)).await.unwrap();
     let up = ["--wait", "10", "connection", "up", &profile.0];
     tokio::process::Command::new("nmcli").args(up).output().await.unwrap();
-    let stored = profile.stored_secrets();
-    assert!(stored.contains("gwcert") && !stored.contains("cookie"), "stored: {stored}");
+    assert!(on_disk("pin-sha256") && !on_disk("webvpn"), "only the unprotected secrets are stored");
 }
 
 // --- single sign-on ---
