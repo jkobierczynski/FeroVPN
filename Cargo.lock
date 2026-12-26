@@ -158,10 +158,15 @@ name = "ferovpn-nm"
 version = "0.0.0"
 dependencies = [
  "ferovpn-core",
+ "futures-util",
  "proptest",
+ "rustix",
  "serde",
+ "tempfile",
+ "thiserror",
  "tokio",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -797,6 +802,12 @@ checksum = "2da34e7164b75d803c3197b86e6cf61b874106fbd472c5082575a8bc5fbd0907"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zocket"

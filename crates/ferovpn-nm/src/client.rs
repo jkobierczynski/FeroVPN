@@ -67,13 +67,13 @@ trait SettingsConnection {
 /// A connection to the NetworkManager daemon.
 #[derive(Debug, Clone)]
 pub struct NetworkManager {
-    bus: Connection,
+    pub(crate) bus: Connection,
 }
 
 /// A profile as it was when the user started editing it.
 #[derive(Debug, Clone)]
 pub struct OpenProfile {
-    path: OwnedObjectPath,
+    pub(crate) path: OwnedObjectPath,
     settings: Settings,
 }
 

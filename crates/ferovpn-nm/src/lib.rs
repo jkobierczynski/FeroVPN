@@ -7,6 +7,7 @@
 
 mod client;
 mod edit;
+pub mod openconnect;
 mod settings;
 
 pub use client::{NetworkManager, OpenProfile};
