@@ -26,8 +26,8 @@ const REASON_LOGIN_FAILED: u32 = 10;
 // NMVpnPluginFailure
 const PLUGIN_LOGIN_FAILED: u32 = 0;
 
-/// Everything in a [`Session`]. NetworkManager writes a secret to disk unless the
-/// profile says that it must not.
+/// Everything in a [`Session`]. NetworkManager can write a secret to disk
+/// unless the profile says that it must not.
 const SESSION_SECRETS: [&str; 4] = ["cookie", "gateway", "gwcert", "resolve"];
 
 #[derive(Debug, Error)]

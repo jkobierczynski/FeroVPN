@@ -25,7 +25,7 @@ use zbus::interface;
 use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant};
 
 const PASSWORD: &str = "alice-pässwörd";
-/// All four of these, or NetworkManager writes the session to disk.
+/// All four of these, or NetworkManager may write the session to disk.
 const FLAGS: &str = "cookie-flags=2,gateway-flags=2,gwcert-flags=2,resolve-flags=2";
 
 fn env(name: &str) -> String {
@@ -241,15 +241,19 @@ impl CarelessAgent {
         _hints: Vec<String>,
         _flags: u32,
     ) -> Settings {
-        let secrets =
-            [("cookie", "webvpn"), ("gateway", "https://vpn.test/"), ("gwcert", "pin-sha256")]
-                .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let secrets = [
+            ("cookie", "webvpn"),
+            ("gateway", "https://vpn.test/"),
+            ("gwcert", "pin-sha256"),
+            ("resolve", "vpn.test:192.0.2.99"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
         let secrets = OwnedVariant::from(BTreeMap::from(secrets));
         Settings([("vpn".into(), [("secrets".into(), secrets)].into())].into())
     }
 }
 
-/// Without the flags NetworkManager stores the session, so FeroVPN must not connect.
+/// Without the flags NetworkManager may store the session, so FeroVPN must not connect.
 async fn session_stays_off_the_disk() {
     let profile = Profile::new("vpn.test", "cookie-flags=2");
     let nm = NetworkManager::system().await.unwrap();
@@ -257,7 +261,7 @@ async fn session_stays_off_the_disk() {
     let Err(ConnectError::WouldStoreSession(names)) = result else { panic!("{result:?}") };
     assert_eq!(names, ["gateway-flags", "gwcert-flags", "resolve-flags"]);
 
-    // That the danger is real:
+    // What happens when another program connects it:
     let bus = zbus::Connection::system().await.unwrap();
     let agent_path = "/org/freedesktop/NetworkManager/SecretAgent";
     bus.object_server().at(agent_path, CarelessAgent).await.unwrap();
@@ -282,7 +286,10 @@ async fn session_stays_off_the_disk() {
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(on_disk("pin-sha256"), "NetworkManager did not store an unprotected secret");
+    // NetworkManager 1.36 to 1.52 stored the fingerprint here, 1.58 on Fedora did not.
+    for (name, value) in [("fingerprint", "pin-sha256"), ("address", "192.0.2.99")] {
+        println!("    unprotected {name} stored: {}", on_disk(value));
+    }
     assert!(!on_disk("webvpn"), "NetworkManager stored a protected secret");
 }
 
