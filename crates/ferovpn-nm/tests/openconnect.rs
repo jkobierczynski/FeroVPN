@@ -22,7 +22,7 @@ use ferovpn_nm::openconnect::{
 };
 use ferovpn_nm::{NetworkManager, Settings};
 use zbus::interface;
-use zbus::wire::{OwnedObjectPath, OwnedVariant};
+use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant};
 
 const PASSWORD: &str = "alice-pässwörd";
 /// All four of these, or NetworkManager writes the session to disk.
@@ -261,13 +261,29 @@ async fn session_stays_off_the_disk() {
     let bus = zbus::Connection::system().await.unwrap();
     let agent_path = "/org/freedesktop/NetworkManager/SecretAgent";
     bus.object_server().at(agent_path, CarelessAgent).await.unwrap();
-    let service = Some("org.freedesktop.NetworkManager");
-    let manager = "/org/freedesktop/NetworkManager/AgentManager";
-    let interface = Some("org.freedesktop.NetworkManager.AgentManager");
-    bus.call_method(service, manager, interface, "Register", &("careless",)).await.unwrap();
-    let up = ["--wait", "10", "connection", "up", &profile.0];
-    tokio::process::Command::new("nmcli").args(up).output().await.unwrap();
-    assert!(on_disk("pin-sha256") && !on_disk("webvpn"), "only the unprotected secrets are stored");
+    let call = async |path: &str, interface: &str, method: &str, body: &str| {
+        let (root, name) = ("/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager");
+        let (path, interface) = (format!("{root}{path}"), format!("{name}{interface}"));
+        bus.call_method(Some(name), path, Some(interface), method, &(body,)).await.unwrap()
+    };
+    call("/AgentManager", ".AgentManager", "Register", "careless").await;
+    let reply = call("/Settings", ".Settings", "GetConnectionByUuid", &profile.0).await;
+    let path: OwnedObjectPath = reply.body().deserialize().unwrap();
+    let root = ObjectPath::try_from("/").unwrap();
+    let name = "org.freedesktop.NetworkManager";
+    let body = (path, &root, &root);
+    bus.call_method(
+        Some(name),
+        "/org/freedesktop/NetworkManager",
+        Some(name),
+        "ActivateConnection",
+        &body,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(on_disk("pin-sha256"), "NetworkManager did not store an unprotected secret");
+    assert!(!on_disk("webvpn"), "NetworkManager stored a protected secret");
 }
 
 // --- single sign-on ---
