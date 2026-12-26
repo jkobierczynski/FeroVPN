@@ -170,4 +170,7 @@ mkdir -p /run/sshd
 "$(command -v sshd)" -D -f "$work/sshd_config" -E "$work/sshd.log" &
 pids+=($!)
 
-"$@"
+"$@" && exit
+status=$?
+tail -n 30 "$FEROVPN_NM_LOG" "$work"/*.log >&2
+exit $status
