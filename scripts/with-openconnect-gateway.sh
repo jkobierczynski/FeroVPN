@@ -155,6 +155,8 @@ HostKey $work/host_key
 AuthorizedKeysFile $work/user_key.pub
 PermitRootLogin yes
 StrictModes no
+# Without PAM, sshd refuses accounts that have no password, such as root in containers.
+UsePAM yes
 PidFile none
 CONF
 cat > "$FEROVPN_LAPTOP_SSH_CONFIG" <<CONF
@@ -165,6 +167,7 @@ Host server
     UserKnownHostsFile /dev/null
     StrictHostKeyChecking no
     ExitOnForwardFailure yes
+    BatchMode yes
     LogLevel ERROR
 CONF
 mkdir -p /run/sshd
