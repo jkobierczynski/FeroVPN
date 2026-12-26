@@ -54,7 +54,8 @@ openssl req -newkey rsa:2048 -nodes -subj "/CN=vpn.test" \
     -keyout "$work/server.key" -out "$work/server.csr" 2>/dev/null
 openssl x509 -req -in "$work/server.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" \
     -CAcreateserial -days 30 -out "$work/server.pem" \
-    -extfile <(echo "subjectAltName=DNS:vpn.test,DNS:otp.test,DNS:sso.test") 2>/dev/null
+    -extfile <(printf '%s\n' "subjectAltName=DNS:vpn.test,DNS:otp.test,DNS:sso.test" \
+        "subjectKeyIdentifier=hash" "authorityKeyIdentifier=keyid") 2>/dev/null
 
 # --- the user ---
 
