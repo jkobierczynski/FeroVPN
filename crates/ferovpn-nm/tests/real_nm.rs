@@ -471,6 +471,23 @@ async fn all_profiles_are_listed_without_their_secrets() {
     nm.local_networks().await.unwrap();
 }
 
+/// The interface does not look at the changes while polkit asks for a password.
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn unread_changes_do_not_block_other_calls() {
+    let nm = Daemon::start().await.nm();
+    let mut changes = nm.changes().await.unwrap();
+    let draft = conf::parse(CONF, "wgmany").draft;
+    let many_changes = async {
+        for _ in 0..40 {
+            let saved = nm.save(&ProfileChange::Create(draft.clone())).await.unwrap();
+            nm.delete(&saved.id).await.unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), many_changes).await.expect("the bus is blocked");
+    futures_util::StreamExt::next(&mut changes).await.expect("a change was announced");
+}
+
 #[tokio::test]
 #[ignore = "needs a private NetworkManager"]
 async fn a_tunnel_goes_up_and_down() {

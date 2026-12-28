@@ -399,7 +399,26 @@ impl Backend for NetworkManager {
                 || below.starts_with("/ActiveConnection"))
             .then_some(())
         });
-        Ok(futures_util::stream::select(relevant, restarts.map(drop)).boxed())
+        let mut signals = futures_util::stream::select(relevant, restarts.map(drop)).boxed();
+
+        // The whole connection stops when one of its streams is full. So the signals are
+        // read here, however busy the receiver is, and it finds at most one change waiting.
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = sender.closed() => break,
+                    signal = signals.next() => match signal {
+                        Some(()) => drop(sender.try_send(())),
+                        None => break,
+                    },
+                }
+            }
+        });
+        Ok(futures_util::stream::unfold(receiver, |mut receiver| async {
+            receiver.recv().await.map(|()| ((), receiver))
+        })
+        .boxed())
     }
 }
 
