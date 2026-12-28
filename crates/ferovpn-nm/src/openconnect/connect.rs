@@ -9,6 +9,7 @@ use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant};
 use zbus::{MatchRule, MessageStream, interface};
 
 use super::session::Session;
+use crate::dbus::ManagerProxy;
 use crate::settings::FLAG_NOT_SAVED;
 use crate::{NetworkManager, Settings};
 
@@ -50,20 +51,6 @@ pub enum ConnectError {
     TimedOut,
     #[error("NetworkManager reported an error: {0}")]
     Bus(#[from] zbus::Error),
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager",
-    default_service = "org.freedesktop.NetworkManager",
-    default_path = "/org/freedesktop/NetworkManager"
-)]
-trait Activation {
-    fn activate_connection(
-        &self,
-        connection: &ObjectPath<'_>,
-        device: &ObjectPath<'_>,
-        specific_object: &ObjectPath<'_>,
-    ) -> zbus::Result<OwnedObjectPath>;
 }
 
 #[zbus::proxy(
@@ -151,7 +138,7 @@ impl NetworkManager {
         let mut signals = futures_util::stream::select(states, failures);
 
         let root = ObjectPath::try_from("/").expect("/ is a valid path");
-        let manager = ActivationProxy::new(&self.bus).await?;
+        let manager = ManagerProxy::new(&self.bus).await?;
         let active = manager.activate_connection(profile, &root, &root).await?;
 
         let outcome = async {

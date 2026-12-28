@@ -1,0 +1,193 @@
+# The English text of FeroVPN. {names} in braces are filled in by the program.
+
+# Errors
+error-not-found = the profile no longer exists
+error-unsupported-type = editing {kind} profiles is not supported
+error-not-authorised = not allowed: {detail}
+error-conflict = the profile was changed by another program: {changed}
+error-secrets-unreadable = stored secrets could not be read, so nothing was saved: {detail}
+error-invalid-edit = invalid edit: {detail}
+error-backend = the backend reported an error: {detail}
+error-connect-failed = the connection failed: {reason}
+a-hidden-setting = a stored secret or hidden setting
+saved-differs = Saved, but these settings were stored differently: {names}
+saved-unverified = Saved, but the result could not be checked: {reason}
+
+# Fields
+field-name = Name
+field-interface = Interface
+field-private-key = Private key
+field-addresses = Addresses
+field-dns = DNS
+field-listen-port = Listen port
+field-mtu = MTU
+field-firewall-mark = Firewall mark
+field-public-key = Public key
+field-allowed-ips = Allowed IPs
+field-endpoint = Endpoint
+field-preshared-key = Preshared key
+field-keepalive = Keepalive
+peer-number = Peer {number}
+line-number = Line {number}
+
+# Findings about a profile
+required = is required
+name-taken = another profile has this name
+invalid-interface = must be 1 to 15 letters, digits, dots, dashes or underscores
+interface-shared = "{profile}" uses the same interface
+interface-renamed = {old} is used by another profile, so this one gets {new}
+no-peers = At least one peer is required
+own-key-as-peer = this is this computer's own public key, not the other side's
+peer-key-repeated = same key as peer {number}
+range-repeated = {net} is also assigned to peer {number}
+range-overlaps = {net} overlaps {other} of peer {number}
+route-overlaps-local = {net} overlaps the local network {local} on {interface}
+dns-without-address = {server} needs an {family} address on this side of the tunnel
+full-tunnel-without-dns = all traffic goes through the tunnel, but there is no DNS server for it
+invalid-endpoint = "{value}" is not a host and port, such as vpn.example.com:51820
+invalid-dns = "{value}" is not the address of a DNS server or a search domain
+invalid-address = "{value}" is not an address, such as 10.0.0.2/24
+invalid-port = "{value}" is not a port from 1 to 65535
+invalid-mtu = "{value}" is not a size from 576 to 65535
+invalid-mark = "{value}" is not a number, such as 51820 or 0xca6c
+invalid-keepalive = "{value}" is not a number of seconds from 0 to 65535
+invalid-key = is not a WireGuard key, which has 44 characters and ends in =
+
+# Files
+not-a-file = not a regular file
+file-too-large = too large for a VPN profile
+key-file-readable = other users of this computer can read the file with this key
+unknown-section = not a section of a WireGuard file
+not-a-setting = not a setting
+outside-section = a setting before the first [Interface] or [Peer]
+export-left-out = left out
+
+# NetworkManager
+no-networkmanager = NetworkManager is not running or cannot be reached
+plugin-missing = NetworkManager's plugin for {service} is not installed
+plugin-missing-package = NetworkManager's plugin for this type is not installed; it is in the package {package}
+made-by-another-program = this tunnel was made by another program, such as wg-quick
+polkit-refused = {detail} (polkit action {action})
+reason-disconnected = it was disconnected
+reason-address = the addresses in the profile could not be used
+reason-timeout = it took too long
+reason-service = the VPN service did not start
+reason-no-secrets = a password or key is needed that is not stored
+reason-login = the login was refused
+reason-deleted = the profile was deleted
+reason-device = the network interface could not be created
+reason-other = NetworkManager gave reason {number}
+
+# Reviewing a change
+field-routes = Route allowed IPs
+field-autoconnect = Autoconnect
+field-own-public-key = Own public key
+peer-removed = Peer removed
+secret-new = (new)
+secret-hidden = (hidden)
+seconds = {number} seconds
+yes = yes
+no = no
+
+# Showing profiles
+state-down = Down
+state-connecting = Connecting
+state-up = Up
+state-disconnecting = Disconnecting
+label-type = Type
+label-state = State
+label-traffic = Traffic
+label-note = Note
+label-gateway = Gateway
+label-user = User
+label-problem = Problem
+traffic = {received} received, {sent} sent
+nothing-received = nothing received yet; if this stays, check the keys, the endpoint and whether UDP is blocked
+finding-error = Error: {text}
+finding-warning = Warning: {text}
+
+# Commands
+refuse-root = the terminal interface should not run as root; use --allow-root if you are sure
+no-terminal = the terminal interface needs a terminal; see ferovpn --help for commands
+no-system-bus = the D-Bus system bus cannot be reached
+no-openvpn-import = OpenVPN files cannot be imported yet
+no-export = {kind} profiles cannot be exported
+no-check = {kind} profiles cannot be checked yet
+no-such-profile = there is no VPN profile "{name}"
+ambiguous = several profiles are called "{name}"; use one of these instead: {ids}
+stdin-needs-name = reading from standard input needs --name
+file-error = {path}: {reason}
+file-exists = this file already exists
+export-incomplete = Some keys are not stored by NetworkManager and are missing from the file.
+connected = "{name}" is up.
+disconnected = "{name}" is down.
+created = Created "{name}" ({id}).
+nothing-up = No VPN is up.
+dropped-title = These settings are not carried over:
+has-errors = there are errors
+no-errors = No errors found.
+ssh-question = This VPN seems to carry your SSH session. Disconnect anyway? [y/N]
+answer-yes = y
+
+# Terminal interface
+title-main = FeroVPN
+title-new = New WireGuard profile
+title-edit = Edit profile
+title-import = Import
+title-export = Export
+title-review = Review
+title-help = Keys
+title-message = Message
+title-question = Question
+keys-main = Enter connect  e edit  n new  i import  o export  x delete  ? help  q quit
+keys-filter = Enter keep filter  Esc clear
+keys-editor = ^S review  ^N add peer  ^X remove peer  ^G new key  ^T advanced  Esc back
+keys-import-path = Enter read  Tab complete  Esc back
+keys-import = Enter save  e edit first  Esc back
+keys-review = Enter save  Esc back to editing
+keys-export = Enter write  Tab private keys yes/no  Esc back
+keys-any = Press any key to go on.
+keys-yes-no = y yes   n no
+help-move = Up, Down or k, j: move
+help-enter = Enter: connect, or disconnect
+help-new = n: new WireGuard profile
+help-edit = e: edit the profile
+help-delete = x: delete the profile
+help-import = i: import a wg-quick file
+help-export = o: export to a wg-quick file
+help-filter = /: show only matching profiles
+help-quit = q or Esc: quit; connections stay up
+help-symbols = A profile marked ! cannot be used or failed to connect.
+profiles = PROFILES
+filter-label = Filter:
+no-profiles = There are no VPN profiles yet. Press n or i.
+no-matches = No profile matches.
+more = (more)
+busy = Working...
+label-last-error = Last error
+not-known = not known
+not-set = not set
+not-editable = Profiles of this type can be connected, but not edited or exported yet.
+nothing-changed = Nothing changed.
+saved = Saved.
+deleted = Deleted.
+exported = Written to {path}.
+delete-question = Delete "{name}"? This cannot be undone.
+discard-question = Leave without saving?
+reconnect-question = This connection is up and still uses the old settings. Reconnect now?
+reconnect-question-ssh = This connection is up and still uses the old settings. It also seems to carry your SSH session, which may break. Reconnect now?
+disconnect-question-ssh = This VPN seems to carry your SSH session. Disconnect anyway?
+import-has-errors = This file has errors. Press e to correct them first.
+file-label = File:
+export-secrets = Private keys in the file: {answer}
+export-secrets-warning = Anyone who gets this file can use your connection.
+space-changes = Space changes this
+secret-set = set; type to replace it, Backspace to remove it
+secret-missing = type or paste one, or press Ctrl-G
+example-addresses = for example 10.0.0.2/24
+example-dns = optional, for example 10.0.0.1, corp.example
+example-public-key = the other side's public key
+example-endpoint = for example vpn.example.com:51820
+example-allowed-ips = for example 10.0.0.0/24, or 0.0.0.0/0, ::/0 for all traffic
+example-optional = optional
+waiting-for-permission = FeroVPN needs permission for this.

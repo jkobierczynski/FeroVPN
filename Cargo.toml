@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-3.0-or-later"
@@ -11,16 +11,27 @@ repository = "https://github.com/jkobierczynski/FeroVPN"
 publish = false
 
 [workspace.dependencies]
+async-trait = "0.1"
+base64 = "0.23"
+clap = { version = "4.6", features = ["derive"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
 ferovpn-core = { path = "crates/ferovpn-core" }
-futures-util = { version = "0.3", default-features = false }
+ferovpn-nm = { path = "crates/ferovpn-nm" }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+getrandom = "0.4"
+insta = "1"
+ipnet = "2"
 proptest = "1.12"
 rustix = { version = "1", features = ["process", "pty", "termios"] }
+ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
-zbus = { version = "6.8", default-features = false, features = ["tokio", "proxy", "service"] }
-zeroize = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+x25519-dalek = "3"
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service"] }
+zeroize = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

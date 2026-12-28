@@ -211,6 +211,9 @@ async fn certificate() {
     assert_eq!(found, fingerprint);
 }
 
+/// From NMActiveConnectionStateReason.
+const SERVICE_STOPPED: u32 = 4;
+
 async fn rejected_session() {
     let good = password_login().await;
     let (address, fingerprint) = (good.gateway(), good.fingerprint());
@@ -221,7 +224,13 @@ async fn rejected_session() {
     };
     let nm = NetworkManager::system().await.unwrap();
     let profile = Profile::new("sso.test", FLAGS);
-    let result = nm.connect(&profile.0, session("https://sso.test/")).await;
+    // The plugin sometimes exits before its reason is sent. NetworkManager then only says
+    // that the service stopped.
+    let mut result = nm.connect(&profile.0, session("https://sso.test/")).await;
+    for _ in 0..9 {
+        let Err(ConnectError::Failed(SERVICE_STOPPED)) = result else { break };
+        result = nm.connect(&profile.0, session("https://sso.test/")).await;
+    }
     assert!(matches!(result, Err(ConnectError::SessionRejected)), "{result:?}");
     // ocserv answers 503 instead of 401, which looks like any other failure.
     let result = nm.connect(&profile.0, session(address)).await;

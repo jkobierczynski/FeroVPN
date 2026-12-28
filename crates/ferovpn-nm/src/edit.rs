@@ -13,13 +13,47 @@ use crate::settings::{
 /// `Debug` prints the name of the setting only, because the value may be a secret.
 #[derive(Clone, PartialEq)]
 pub enum Edit {
-    Set { section: String, key: String, value: OwnedVariant },
-    Unset { section: String, key: String },
-    SetVpnData { key: String, value: String },
-    UnsetVpnData { key: String },
-    SetVpnSecret { key: String, value: String },
-    SetPeer { public_key: String, key: String, value: OwnedVariant },
-    UnsetPeer { public_key: String, key: String },
+    Set {
+        section: String,
+        key: String,
+        value: OwnedVariant,
+    },
+    Unset {
+        section: String,
+        key: String,
+    },
+    SetVpnData {
+        key: String,
+        value: String,
+    },
+    UnsetVpnData {
+        key: String,
+    },
+    SetVpnSecret {
+        key: String,
+        value: String,
+    },
+    SetPeer {
+        public_key: String,
+        key: String,
+        value: OwnedVariant,
+    },
+    UnsetPeer {
+        public_key: String,
+        key: String,
+    },
+    AddPeer {
+        public_key: String,
+        peer: BTreeMap<String, OwnedVariant>,
+    },
+    RemovePeer {
+        public_key: String,
+    },
+    /// Gives peers another public key and keeps everything else they have. All at
+    /// once, so that two peers can swap their keys.
+    RenamePeers {
+        new_keys: BTreeMap<String, String>,
+    },
 }
 
 impl fmt::Debug for Edit {
@@ -54,6 +88,10 @@ impl Edit {
             Edit::SetPeer { public_key, key, .. } | Edit::UnsetPeer { public_key, key } => {
                 format!("wireguard.peers[{public_key}].{key}")
             }
+            Edit::AddPeer { public_key, .. } | Edit::RemovePeer { public_key } => {
+                format!("wireguard.peers[{public_key}]")
+            }
+            Edit::RenamePeers { .. } => "wireguard.peers".to_owned(),
         }
     }
 
@@ -70,7 +108,7 @@ impl Edit {
         }
     }
 
-    fn apply(&self, settings: &mut Settings) -> Result<(), SaveError> {
+    pub(crate) fn apply(&self, settings: &mut Settings) -> Result<(), SaveError> {
         if let Some((section, key)) = self.plain_target() {
             check_plain_target(section, key)?;
             if let Some(other) = other_form(section, key) {
@@ -98,6 +136,30 @@ impl Edit {
             }
             Edit::UnsetPeer { public_key, key } => {
                 edit_peer(settings, public_key, |peer| peer.remove(key))?;
+            }
+            Edit::AddPeer { public_key: id, peer } => {
+                let mut peers = settings.peers();
+                if peers.iter().any(|peer| public_key(peer).as_ref() == Some(id)) {
+                    return Err(SaveError::InvalidEdit(format!("there already is a peer {id}")));
+                }
+                let mut peer = peer.clone();
+                peer.insert("public-key".to_owned(), owned(id.clone()));
+                peers.push(peer);
+                settings.set_peers(peers);
+            }
+            Edit::RemovePeer { public_key: id } => {
+                let mut peers = settings.peers();
+                peers.retain(|peer| public_key(peer).as_ref() != Some(id));
+                settings.set_peers(peers);
+            }
+            Edit::RenamePeers { new_keys } => {
+                let mut peers = settings.peers();
+                for peer in &mut peers {
+                    if let Some(new) = public_key(peer).and_then(|old| new_keys.get(&old)) {
+                        peer.insert("public-key".to_owned(), owned(new.clone()));
+                    }
+                }
+                settings.set_peers(peers);
             }
         }
         Ok(())

@@ -17,6 +17,12 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2 # known vulnerabilities, licences, sources
+
   real-networkmanager:
     name: NetworkManager on ${{ matrix.image }}
     runs-on: ubuntu-latest
@@ -29,6 +35,7 @@ jobs:
               apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends
               dbus iproute2 network-manager network-manager-openvpn network-manager-openconnect
               openconnect ocserv oathtool openssl python3-cryptography curl iputils-ping openssh-server
+              wireguard-tools tmux
             logins: forms # OpenConnect 8 has no single sign-on
           - image: ubuntu:24.04
             install: *apt
@@ -40,17 +47,18 @@ jobs:
             install: >-
               dnf install -qy dbus-daemon iproute util-linux NetworkManager NetworkManager-openvpn
               NetworkManager-openconnect openconnect ocserv oathtool openssl python3-cryptography
-              curl iputils openssh-server openssh-clients
+              curl iputils openssh-server openssh-clients wireguard-tools tmux
             logins: forms sso ssh
     steps:
       - uses: actions/checkout@v7
-      - name: Build static test programs that run on every distribution
+      - name: Build static programs that run on every distribution
         run: |
           rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
           for test in real_nm openconnect; do
             cargo test --locked --target x86_64-unknown-linux-musl -p ferovpn-nm --test $test \
               --no-run --message-format=json | jq -r '.executable // empty' > $test
           done
+          cargo build --locked --target x86_64-unknown-linux-musl -p ferovpn
       - run: sudo modprobe wireguard
       - name: Start the distribution
         env:
@@ -66,6 +74,11 @@ jobs:
         run: >-
           docker exec -e FEROVPN_NM_PROFILES="$PWD/crates/ferovpn-nm/tests/profiles" distribution
           scripts/with-private-nm.sh $(cat real_nm) --ignored --test-threads=1 --nocapture
+      - name: Set up a WireGuard tunnel from nothing
+        run: >-
+          docker exec distribution
+          scripts/with-private-nm.sh scripts/wireguard-tunnel.sh
+          target/x86_64-unknown-linux-musl/debug/ferovpn
       - name: Log in to OpenConnect gateways
         run: >-
           docker exec distribution

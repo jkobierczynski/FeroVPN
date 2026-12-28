@@ -1,68 +1,23 @@
-use std::collections::HashMap;
-
 use ferovpn_core::{SaveError, Verification};
-use zbus::wire::{OwnedObjectPath, OwnedVariant, Variant};
+use zbus::wire::{OwnedObjectPath, Variant};
 use zbus::{Connection, DBusError};
 
+use crate::dbus::{
+    ActiveConnectionProxy, ManagerProxy, SettingsConnectionProxy, SettingsServiceProxy,
+};
 use crate::edit::{Edit, merge, with_secrets, without_unsaved_secrets};
 use crate::settings::Settings;
 
 /// Do not apply the change to a running connection.
 const UPDATE_NO_REAPPLY: u32 = 0x40;
 /// Without this, saving an inactive autoconnect profile may bring it up.
-const UPDATE_BLOCK_AUTOCONNECT: u32 = 0x20;
+pub(crate) const UPDATE_BLOCK_AUTOCONNECT: u32 = 0x20;
 
 /// How often to read a profile that keeps changing before giving up.
 const READ_ATTEMPTS: usize = 3;
 
 /// Changes when a profile is activated, so it says nothing about edits.
 const TIMESTAMP: &str = "connection.timestamp";
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager",
-    default_service = "org.freedesktop.NetworkManager",
-    default_path = "/org/freedesktop/NetworkManager"
-)]
-trait Manager {
-    #[zbus(property(emits_changed_signal = "false"))]
-    fn active_connections(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Connection.Active",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-trait ActiveConnection {
-    #[zbus(property(emits_changed_signal = "false"))]
-    fn connection(&self) -> zbus::Result<OwnedObjectPath>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Settings",
-    default_service = "org.freedesktop.NetworkManager",
-    default_path = "/org/freedesktop/NetworkManager/Settings"
-)]
-trait SettingsService {
-    fn get_connection_by_uuid(&self, uuid: &str) -> zbus::Result<OwnedObjectPath>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.Settings.Connection",
-    default_service = "org.freedesktop.NetworkManager"
-)]
-trait SettingsConnection {
-    fn get_settings(&self) -> zbus::Result<Settings>;
-    fn get_secrets(&self, setting_name: &str) -> zbus::Result<Settings>;
-    fn update2(
-        &self,
-        settings: &Settings,
-        flags: u32,
-        args: HashMap<&str, Variant<'_>>,
-    ) -> zbus::Result<HashMap<String, OwnedVariant>>;
-
-    #[zbus(property(emits_changed_signal = "false"))]
-    fn version_id(&self) -> zbus::Result<u64>;
-}
 
 /// A connection to the NetworkManager daemon.
 #[derive(Debug, Clone)]
@@ -74,7 +29,7 @@ pub struct NetworkManager {
 #[derive(Debug, Clone)]
 pub struct OpenProfile {
     pub(crate) path: OwnedObjectPath,
-    settings: Settings,
+    pub(crate) settings: Settings,
 }
 
 impl OpenProfile {
@@ -105,7 +60,7 @@ impl NetworkManager {
     ///
     /// Fails without writing if the profile changed since it was opened or if a
     /// stored secret cannot be read.
-    pub async fn save(
+    pub async fn apply(
         &self,
         opened: &OpenProfile,
         edits: &[Edit],
@@ -132,7 +87,7 @@ impl NetworkManager {
         Ok(verify(&proxy, &settings, &merged, edits).await)
     }
 
-    async fn proxy(
+    pub(crate) async fn proxy(
         &self,
         path: &OwnedObjectPath,
     ) -> Result<SettingsConnectionProxy<'_>, SaveError> {
@@ -153,15 +108,15 @@ impl NetworkManager {
 }
 
 /// Settings and secrets that belong together.
-struct Current {
-    settings: Settings,
-    secrets: Settings,
+pub(crate) struct Current {
+    pub(crate) settings: Settings,
+    pub(crate) secrets: Settings,
     /// Only NetworkManager 1.44 and later have versions.
     version: Option<u64>,
 }
 
 /// Reads the settings and secrets, again if another program wrote in between.
-async fn read_all(proxy: &SettingsConnectionProxy<'_>) -> Result<Current, SaveError> {
+pub(crate) async fn read_all(proxy: &SettingsConnectionProxy<'_>) -> Result<Current, SaveError> {
     for _ in 0..READ_ATTEMPTS {
         let before = proxy.version_id().await.ok();
         let settings = proxy.get_settings().await.map_err(error)?;
@@ -241,7 +196,7 @@ async fn verify(
     }
 }
 
-fn error(e: zbus::Error) -> SaveError {
+pub(crate) fn error(e: zbus::Error) -> SaveError {
     let (name, detail) = match &e {
         zbus::Error::MethodError(name, detail, _) => (name.to_string(), detail.clone()),
         // The errors that D-Bus itself defines arrive separately.

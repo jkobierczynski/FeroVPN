@@ -1,0 +1,28 @@
+---
+source: crates/ferovpn/src/tui/tests.rs
+expression: screen(&app)
+---
+"┌ FeroVPN ───────────────────────────────────────────────────── NetworkManager ┐"
+"│ PROFILES                      │ home-wg                                      │"
+"│ ! customer-b      IKEv2       │                                              │"
+"│ ● home-wg         WireGuard   │ Type          WireGuard                      │"
+"│ ○ lab red         OpenVPN     │ State         Up                             │"
+"│ ○ office-hq       OpenConnect │ Traffic       2.0 KiB received, 512 B sent   │"
+"│                               │ Autoconnect   no                             │"
+"│                               │ Interface     wg0                            │"
+"│                               │ Addresses     10.20.0.2/24                   │"
+"│                               │ Peer 1        kfyaOhgr8EVrkwvLlTuQgHITHieKfM │"
+"│                               │               5mPrtxLW4anW0=                 │"
+"│                               │   Endpoint    wg.example.com:51820           │"
+"│                               │   Allowed IPs 10.20.0.0/16                   │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│──────────────────────────────────────────────────────────────────────────────│"
+"│ Enter connect  e edit  n new  i import  o export  x delete  ? help  q quit   │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
