@@ -99,6 +99,7 @@ own_key=$(screen | sed -n 's/.*Own public key *\([A-Za-z0-9+/=]\{44\}\).*/\1/p')
 press C-s
 see "Enter save"
 press Enter
+see "Saved." # after FeroVPN has read the profile back
 see "○ home"
 [[ $(nmcli -g wireguard.private-key --show-secrets connection show home | wg pubkey) == "$own_key" ]] ||
     fail "the stored key is not the one on the screen"
