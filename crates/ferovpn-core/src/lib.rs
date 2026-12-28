@@ -6,6 +6,7 @@ pub mod conf;
 mod error;
 pub mod key;
 pub mod profile;
+pub mod review;
 pub mod text;
 pub mod wireguard;
 

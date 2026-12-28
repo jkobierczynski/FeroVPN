@@ -104,7 +104,7 @@ pub enum ProfileChange {
     Create(Draft),
     /// `original` is the profile as the user started editing it.
     Update {
-        original: ProfileEntry,
+        original: Box<ProfileEntry>,
         draft: Draft,
     },
 }

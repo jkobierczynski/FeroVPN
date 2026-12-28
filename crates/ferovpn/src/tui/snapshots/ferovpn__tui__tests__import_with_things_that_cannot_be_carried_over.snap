@@ -1,0 +1,28 @@
+---
+source: crates/ferovpn/src/tui/tests.rs
+expression: screen(&app)
+---
+"┌ Import ────────────────────────────────────────────────────── NetworkManager ┐"
+"│ These settings are not carried over:                                         │"
+"│   Line 3      PostUp = echo hi                                               │"
+"│   Line 4      Table = 7                                                      │"
+"│                                                                              │"
+"│ Name                      office                                             │"
+"│ Interface                 office                                             │"
+"│ Private key               (new)                                              │"
+"│ Addresses                 10.20.0.2/24                                       │"
+"│ Route allowed IPs         yes                                                │"
+"│ Autoconnect               no                                                 │"
+"│ Peer 1, Public key        kfyaOhgr8EVrkwvLlTuQgHITHieKfM5mPrtxLW4anW0=       │"
+"│ Peer 1, Endpoint          wg.example.com:51820                               │"
+"│ Peer 1, Allowed IPs       10.20.0.0/16                                       │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│──────────────────────────────────────────────────────────────────────────────│"
+"│ Enter save  e edit first  Esc back                                           │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

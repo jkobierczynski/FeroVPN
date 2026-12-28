@@ -1,0 +1,28 @@
+---
+source: crates/ferovpn/src/tui/tests.rs
+expression: screen(&app)
+---
+"┌ FeroVPN ───────────────────────────────────────────────────── NetworkManager ┐"
+"│ PROFILES                      │ customer-b                                   │"
+"│ ! customer-b      IKEv2       │                                              │"
+"│ ● home-wg         WireGuard   │ Type          IKEv2                          │"
+"│ ○ lab ┌ Keys ────────────────────────────────────────────────────────┐       │"
+"│ ○ offi│ Up, Down or k, j: move                                       │       │"
+"│       │ Enter: connect, or disconnect                                │       │"
+"│       │ n: new WireGuard profile                                     │       │"
+"│       │ e: edit the profile                                          │led    │"
+"│       │ x: delete the profile                                        │       │"
+"│       │ i: import a wg-quick file                                    │       │"
+"│       │ o: export to a wg-quick file                                 │       │"
+"│       │ /: show only matching profiles                               │       │"
+"│       │ q or Esc: quit; connections stay up                          │       │"
+"│       │                                                              │       │"
+"│       │ A profile marked ! cannot be used or failed to connect.      │       │"
+"│       │                                                              │       │"
+"│       │ Press any key to go on.                                      │       │"
+"│       └──────────────────────────────────────────────────────────────┘       │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│──────────────────────────────────────────────────────────────────────────────│"
+"│ Enter connect  e edit  n new  i import  o export  x delete  ? help  q quit   │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

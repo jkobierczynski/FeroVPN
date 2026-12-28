@@ -41,6 +41,14 @@ impl Default for WgProfile {
     }
 }
 
+impl WgProfile {
+    /// Whether there are secrets that the backend did not give.
+    pub fn has_hidden_secrets(&self) -> bool {
+        self.private_key == Secret::Hidden
+            || self.peers.iter().any(|peer| peer.preshared_key == Secret::Hidden)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WgPeer {
     /// Missing only while the user is still filling it in.

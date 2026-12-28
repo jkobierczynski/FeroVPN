@@ -1,0 +1,28 @@
+---
+source: crates/ferovpn/src/tui/tests.rs
+expression: text
+---
+"+ FeroVPN ----------------------------------------------------- NetworkManager +"
+"| PROFILES                      | customer-b                                   |"
+"| ! customer-b      IKEv2       |                                              |"
+"| * home-wg         WireGuard   | Type          IKEv2                          |"
+"| - lab red         OpenVPN     | State         Down                           |"
+"| - office-hq       OpenConnect | Autoconnect   no                             |"
+"|                               | Gateway       vpn.example.com                |"
+"|                               | User          jdoe                           |"
+"|                               | Problem       the plugin is not installed    |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|                               |                                              |"
+"|------------------------------------------------------------------------------|"
+"| Enter connect  e edit  n new  i import  o export  x delete  ? help  q quit   |"
+"+------------------------------------------------------------------------------+"

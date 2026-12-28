@@ -427,7 +427,8 @@ async fn a_profile_can_be_created_edited_and_deleted() {
     wireguard.peers[0].public_key = Some(removed_key);
     wireguard.peers.push(new);
 
-    let change = ProfileChange::Update { original: original.clone(), draft: wanted.clone() };
+    let change =
+        ProfileChange::Update { original: Box::new(original.clone()), draft: wanted.clone() };
     assert_eq!(nm.save(&change).await.unwrap().verification, Verification::Exact);
     let mut stored = nm.read(&saved.id).await.unwrap().draft().unwrap();
     let preshared = |draft: &ferovpn_core::profile::Draft| {

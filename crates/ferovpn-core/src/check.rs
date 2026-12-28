@@ -126,11 +126,19 @@ pub fn check(draft: &Draft, around: Surroundings<'_>) -> Vec<Finding> {
         findings.push(Finding::error(Field::Interface, t!("required")));
     } else if !is_interface_name(interface) {
         findings.push(Finding::error(Field::Interface, t!("invalid-interface")));
-    } else if let Some(other) = others().find(
-        |entry| matches!(&entry.profile, Profile::WireGuard(wg) if wg.interface == *interface),
-    ) {
+    } else if let Some(other) = others().find(|entry| uses_interface(entry, interface)) {
+        // Several profiles for one interface are legitimate, but not on every system: the
+        // NetworkManager of Ubuntu 24.04 crashes when it stores the second one. So an
+        // existing pair can be edited, and no new one can be made.
+        let is_same = |entry: &ProfileEntry| {
+            Some(&entry.id) == around.itself && uses_interface(entry, interface)
+        };
         let message = t!("interface-shared", profile = other.name);
-        findings.push(Finding::warning(Field::Interface, message));
+        findings.push(if around.profiles.iter().any(is_same) {
+            Finding::warning(Field::Interface, message)
+        } else {
+            Finding::error(Field::Interface, message)
+        });
     }
     check_interface(&draft.wireguard, &mut findings);
     check_peers(&draft.wireguard, &mut findings);
@@ -138,6 +146,25 @@ pub fn check(draft: &Draft, around: Surroundings<'_>) -> Vec<Finding> {
         check_routes(&draft.wireguard, around.networks, &mut findings);
     }
     findings
+}
+
+fn uses_interface(entry: &ProfileEntry, name: &str) -> bool {
+    matches!(&entry.profile, Profile::WireGuard(wireguard) if wireguard.interface == name)
+}
+
+/// `wanted`, or the same name with the first number that no profile uses.
+pub fn free_interface(wanted: &str, profiles: &[ProfileEntry]) -> String {
+    let is_free = |name: &str| !profiles.iter().any(|entry| uses_interface(entry, name));
+    if is_free(wanted) {
+        return wanted.to_owned();
+    }
+    let base = wanted.trim_end_matches(|c: char| c.is_ascii_digit());
+    let numbered = (1..).map(|number: u32| {
+        let number = number.to_string();
+        // Interface names are ASCII and have at most 15 characters.
+        format!("{}{number}", &base[..base.len().min(15 - number.len())])
+    });
+    numbered.into_iter().find(|name| is_free(name)).expect("the numbers do not run out")
 }
 
 fn check_interface(profile: &WgProfile, findings: &mut Vec<Finding>) {
@@ -349,8 +376,22 @@ mod tests {
             raw: RawSettings(Arc::new(())),
         }];
         let around = Surroundings { profiles: &existing, ..Surroundings::default() };
-        let expected = [(Error, Some(Field::Name)), (Warning, Some(Field::Interface))];
+        let expected = [(Error, Some(Field::Name)), (Error, Some(Field::Interface))];
         assert_eq!(found(&profile, around), expected);
-        assert_eq!(found(&profile, Surroundings { itself: Some(&existing[0].id), ..around }), []);
+        let itself = Some(&existing[0].id);
+        assert_eq!(found(&profile, Surroundings { itself, ..around }), []);
+
+        // Another program made a second profile for the interface.
+        let second = ProfileEntry {
+            id: ProfileId("2".into()),
+            name: "second".into(),
+            ..existing[0].clone()
+        };
+        let pair = [existing[0].clone(), second];
+        let around = Surroundings { profiles: &pair, itself, ..Surroundings::default() };
+        assert_eq!(found(&profile, around), [(Warning, Some(Field::Interface))]);
+
+        assert_eq!(free_interface("wg0", &existing), "wg1");
+        assert_eq!(free_interface("wg7", &existing), "wg7");
     }
 }

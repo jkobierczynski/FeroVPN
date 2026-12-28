@@ -6,8 +6,9 @@ use std::path::Path;
 
 use zeroize::Zeroizing;
 
-use crate::check::{Field, Finding, PeerField};
-use crate::profile::Draft;
+use crate::check::{Field, Finding, Level, PeerField, Surroundings, check, free_interface};
+use crate::profile::{Draft, ProfileEntry};
+use crate::review::join;
 use crate::t;
 use crate::text::clean;
 use crate::wireguard::{
@@ -32,6 +33,32 @@ pub struct Import {
 pub struct Dropped {
     pub line: usize,
     pub setting: String,
+}
+
+impl Import {
+    /// Picks another interface if a profile already uses this one. Many files are called
+    /// `wg0.conf`.
+    pub fn avoid_used_interface(&mut self, profiles: &[ProfileEntry]) {
+        let interface = &mut self.draft.wireguard.interface;
+        let free = free_interface(interface, profiles);
+        if free != *interface {
+            let message = t!("interface-renamed", old = interface, new = free);
+            self.findings.push(Finding::warning(Field::Interface, message));
+            *interface = free;
+        }
+    }
+
+    /// What is wrong with the file and with the profile it would become.
+    pub fn all_findings(&self, around: Surroundings<'_>) -> Vec<Finding> {
+        let mut findings = self.findings.clone();
+        // A field that could not be read is not also missing.
+        let unread = |finding: &Finding| {
+            finding.field.is_some()
+                && self.findings.iter().any(|f| f.level == Level::Error && f.field == finding.field)
+        };
+        findings.extend(check(&self.draft, around).into_iter().filter(|f| !unread(f)));
+        findings
+    }
 }
 
 /// Reads a file, and warns if other users can read the key in it.
@@ -70,6 +97,9 @@ enum Section {
     Interface,
     Peer,
 }
+
+/// Commands that wg-quick runs. FeroVPN never does.
+const SCRIPTS: [&str; 4] = ["preup", "postup", "predown", "postdown"];
 
 /// Reads the text of a file. `name` becomes the name of the profile and its interface.
 pub fn parse(text: &str, name: &str) -> Import {
@@ -170,10 +200,8 @@ fn interface_setting(profile: &mut WgProfile, key: &str, value: &str) -> Result<
         "table" if value.eq_ignore_ascii_case("auto") => profile.routes = true,
         "table" if value.eq_ignore_ascii_case("off") => profile.routes = false,
         "saveconfig" if value.eq_ignore_ascii_case("false") => {}
-        "table" | "saveconfig" | "preup" | "postup" | "predown" | "postdown" => {
-            return Err(Problem::NotSupported { show_value: true });
-        }
-        _ => return Err(Problem::NotSupported { show_value: false }),
+        "table" | "saveconfig" => return Err(Problem::NotSupported { show_value: true }),
+        other => return Err(Problem::NotSupported { show_value: SCRIPTS.contains(&other) }),
     }
     Ok(())
 }
@@ -200,7 +228,7 @@ fn peer_setting(peer: &mut WgPeer, index: usize, key: &str, value: &str) -> Resu
         "persistentkeepalive" => {
             peer.keepalive = parse_keepalive(value).map_err(invalid(PeerField::Keepalive))?;
         }
-        _ => return Err(Problem::NotSupported { show_value: false }),
+        other => return Err(Problem::NotSupported { show_value: SCRIPTS.contains(&other) }),
     }
     Ok(())
 }
@@ -256,16 +284,12 @@ fn write_file(text: &mut String, profile: &WgProfile, with_secrets: bool) -> std
     Ok(())
 }
 
-fn join<T: ToString>(items: &[T]) -> String {
-    items.iter().map(T::to_string).collect::<Vec<_>>().join(", ")
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::key::{PublicKey, SecretKey};
+    use crate::key::SecretKey;
     use crate::wireguard::{DnsServer, Endpoint};
 
     const FILE: &str = "\u{feff}# a comment
@@ -387,7 +411,7 @@ PersistentKeepalive = off
         let peer =
             (key(), nets(), prop::option::of(endpoint), prop::option::of(key()), any::<u16>())
                 .prop_map(|(key, allowed_ips, endpoint, preshared, keepalive)| WgPeer {
-                    public_key: Some(PublicKey::clone(&key.public())),
+                    public_key: Some(key.public()),
                     allowed_ips,
                     endpoint,
                     preshared_key: preshared.map_or(Secret::None, Secret::Known),
