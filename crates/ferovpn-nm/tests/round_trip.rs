@@ -256,7 +256,7 @@ impl Mock {
         edits: &[Edit],
     ) -> (Result<Verification, SaveError>, BTreeSet<String>) {
         let before = self.stored();
-        let result = self.nm.save(opened, edits).await;
+        let result = self.nm.apply(opened, edits).await;
         (result, before.diff(&self.stored()))
     }
 

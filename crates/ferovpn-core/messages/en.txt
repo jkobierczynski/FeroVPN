@@ -1,0 +1,78 @@
+# The English text of FeroVPN. {names} in braces are filled in by the program.
+
+# Errors
+error-not-found = the profile no longer exists
+error-unsupported-type = editing {kind} profiles is not supported
+error-not-authorised = not allowed: {detail}
+error-conflict = the profile was changed by another program: {changed}
+error-secrets-unreadable = stored secrets could not be read, so nothing was saved: {detail}
+error-invalid-edit = invalid edit: {detail}
+error-backend = the backend reported an error: {detail}
+error-connect-failed = the connection failed: {reason}
+a-hidden-setting = a stored secret or hidden setting
+saved-differs = Saved, but these settings were stored differently: {names}
+saved-unverified = Saved, but the result could not be checked: {reason}
+
+# Fields
+field-name = Name
+field-interface = Interface
+field-private-key = Private key
+field-addresses = Addresses
+field-dns = DNS
+field-listen-port = Listen port
+field-mtu = MTU
+field-firewall-mark = Firewall mark
+field-public-key = Public key
+field-allowed-ips = Allowed IPs
+field-endpoint = Endpoint
+field-preshared-key = Preshared key
+field-keepalive = Keepalive
+peer-number = Peer {number}
+line-number = Line {number}
+
+# Findings about a profile
+required = is required
+name-taken = another profile has this name
+invalid-interface = must be 1 to 15 letters, digits, dots, dashes or underscores
+interface-shared = "{profile}" uses the same interface, so only one of the two can be up
+no-peers = At least one peer is required
+own-key-as-peer = this is this computer's own public key, not the other side's
+peer-key-repeated = same key as peer {number}
+range-repeated = {net} is also assigned to peer {number}
+range-overlaps = {net} overlaps {other} of peer {number}
+route-overlaps-local = {net} overlaps the local network {local} on {interface}
+dns-without-address = {server} needs an {family} address on this side of the tunnel
+full-tunnel-without-dns = all traffic goes through the tunnel, but there is no DNS server for it
+invalid-endpoint = "{value}" is not a host and port, such as vpn.example.com:51820
+invalid-dns = "{value}" is not the address of a DNS server or a search domain
+invalid-address = "{value}" is not an address, such as 10.0.0.2/24
+invalid-port = "{value}" is not a port from 1 to 65535
+invalid-mtu = "{value}" is not a size from 576 to 65535
+invalid-mark = "{value}" is not a number, such as 51820 or 0xca6c
+invalid-keepalive = "{value}" is not a number of seconds from 0 to 65535
+invalid-key = is not a WireGuard key, which has 44 characters and ends in =
+
+# Files
+not-a-file = not a regular file
+file-too-large = too large for a VPN profile
+key-file-readable = other users of this computer can read the file with this key
+unknown-section = not a section of a WireGuard file
+not-a-setting = not a setting
+outside-section = a setting before the first [Interface] or [Peer]
+export-left-out = left out
+
+# NetworkManager
+no-networkmanager = NetworkManager is not running or cannot be reached
+plugin-missing = NetworkManager's plugin for {service} is not installed
+plugin-missing-package = NetworkManager's plugin for this type is not installed; it is in the package {package}
+made-by-another-program = this tunnel was made by another program, such as wg-quick
+polkit-refused = {detail} (polkit action {action})
+reason-disconnected = it was disconnected
+reason-address = the addresses in the profile could not be used
+reason-timeout = it took too long
+reason-service = the VPN service did not start
+reason-no-secrets = a password or key is needed that is not stored
+reason-login = the login was refused
+reason-deleted = the profile was deleted
+reason-device = the network interface could not be created
+reason-other = NetworkManager gave reason {number}

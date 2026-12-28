@@ -15,7 +15,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ferovpn_core::{SaveError, Verification};
+use ferovpn_core::backend::{Action, Backend, Permission};
+use ferovpn_core::profile::{ConnState, Kind, Profile, ProfileChange, ProfileId};
+use ferovpn_core::wireguard::Secret;
+use ferovpn_core::{Error, SaveError, Verification, conf};
 use ferovpn_nm::{Edit, NetworkManager, Settings};
 use zbus::wire::{OwnedObjectPath, OwnedVariant, Variant};
 use zbus::{Connection, interface};
@@ -175,7 +178,7 @@ impl Daemon {
         let nm = self.nm();
         let before = self.snapshot(uuid).await;
         let opened = nm.open(uuid).await.unwrap();
-        let result = nm.save(&opened, std::slice::from_ref(&edit)).await;
+        let result = nm.apply(&opened, std::slice::from_ref(&edit)).await;
         let changes = before.changes(&self.snapshot(uuid).await);
 
         let expected: BTreeSet<_> = expected.iter().map(|name| name.to_string()).collect();
@@ -298,7 +301,7 @@ async fn handmade_openconnect() {
     // gateway without an error. FeroVPN must not claim that it was saved.
     let nm = daemon.nm();
     let opened = nm.open(HANDMADE).await.unwrap();
-    let result = nm.save(&opened, &[set("ipv4", "gateway", "10.40.0.254")]).await.unwrap();
+    let result = nm.apply(&opened, &[set("ipv4", "gateway", "10.40.0.254")]).await.unwrap();
     assert_eq!(result, Verification::Differs(vec!["ipv4.gateway".into()]));
 }
 
@@ -331,7 +334,7 @@ async fn without_the_keyring_nothing_is_written() {
 
     let nm = daemon.nm();
     let opened = nm.open(GNOME_OPENVPN).await.unwrap();
-    let result = nm.save(&opened, &[vpn_data("remote", "x")]).await;
+    let result = nm.apply(&opened, &[vpn_data("remote", "x")]).await;
     let Err(SaveError::SecretsUnreadable(missing)) = result else { panic!("{result:?}") };
     assert_eq!(missing, "vpn.secrets.password");
 
@@ -369,4 +372,130 @@ async fn saving_does_not_start_or_restart_a_tunnel() {
     daemon.check(GNOME_WIREGUARD, set("wireguard", "mtu", 1290u32), &["wireguard.mtu"]).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(state().trim(), "", "saving started the tunnel");
+}
+
+// --- the backend that the interfaces use ---
+
+const CONF: &str = "[Interface]
+PrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+Address = 10.77.0.2/24, fd77::2/64
+DNS = 10.77.0.1, fd77::1, corp.example
+ListenPort = 51999
+MTU = 1300
+FwMark = 7
+Table = off
+[Peer]
+PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+PresharedKey = 2HSe6pWWxEISzELf/W4cEXzcCNSpiGkIEEq+96rN5mg=
+AllowedIPs = 10.77.0.0/24, fd77::/64
+Endpoint = 192.0.2.1:51820
+PersistentKeepalive = 15
+[Peer]
+PublicKey = TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=
+AllowedIPs = 10.78.0.0/24
+";
+
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn a_profile_can_be_created_edited_and_deleted() {
+    let nm = Daemon::start().await.nm();
+    let draft = conf::parse(CONF, "wgnew").draft;
+    let saved = nm.save(&ProfileChange::Create(draft.clone())).await.unwrap();
+    assert_eq!(saved.verification, Verification::Exact);
+
+    // Creating did not connect.
+    assert!(!nm.statuses().await.unwrap().contains_key(&saved.id));
+
+    let original = nm.read(&saved.id).await.unwrap();
+    let mut read = original.draft().unwrap();
+    read.wireguard.peers.iter_mut().for_each(|peer| peer.stored_as = None);
+    assert_eq!(read, draft);
+
+    // One peer goes, one gets another key, one is new, and IPv4 is given up.
+    let mut wanted = original.draft().unwrap();
+    wanted.name = "renamed".into();
+    wanted.autoconnect = true;
+    let wireguard = &mut wanted.wireguard;
+    wireguard.addresses.retain(|net| net.addr().is_ipv6());
+    wireguard.dns.retain(|server| server.address().is_ipv6());
+    wireguard.routes = true;
+    wireguard.mtu = None;
+    let mut new = wireguard.peers.remove(1);
+    let removed_key = new.public_key.unwrap();
+    new.stored_as = None;
+    new.public_key = wireguard.peers[0].public_key;
+    wireguard.peers[0].public_key = Some(removed_key);
+    wireguard.peers.push(new);
+
+    let change = ProfileChange::Update { original: original.clone(), draft: wanted.clone() };
+    assert_eq!(nm.save(&change).await.unwrap().verification, Verification::Exact);
+    let mut stored = nm.read(&saved.id).await.unwrap().draft().unwrap();
+    let preshared = |draft: &ferovpn_core::profile::Draft| {
+        draft.wireguard.peers.iter().map(|p| p.preshared_key.known().is_some()).collect::<Vec<_>>()
+    };
+    assert_eq!(preshared(&stored), [true, false]);
+    for draft in [&mut stored, &mut wanted] {
+        draft.wireguard.peers.iter_mut().for_each(|peer| peer.stored_as = None);
+    }
+    assert_eq!(stored, wanted);
+
+    // The first version is outdated now.
+    let result = nm.save(&change).await;
+    assert!(matches!(result, Err(Error::Profile(SaveError::Conflict { .. }))), "{result:?}");
+
+    nm.delete(&saved.id).await.unwrap();
+    for result in [nm.read(&saved.id).await.map(drop), nm.up(&saved.id).await] {
+        assert!(matches!(result, Err(Error::Profile(SaveError::NotFound))), "{result:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn all_profiles_are_listed_without_their_secrets() {
+    let nm = Daemon::start().await.nm();
+    let list = nm.list().await.unwrap();
+    let kind = |uuid: &str| list.iter().find(|entry| entry.id.0 == uuid).unwrap().kind();
+    assert_eq!(kind(GNOME_OPENVPN), Kind::OpenVpn);
+    assert_eq!(kind(HANDMADE), Kind::OpenConnect);
+    assert_eq!(kind(KDE_WIREGUARD), Kind::WireGuard);
+    assert_eq!(list.len(), 5, "only VPNs belong in the list");
+    for entry in &list {
+        assert_eq!(entry.problem, None, "{}", entry.name);
+        if let Profile::WireGuard(wireguard) = &entry.profile {
+            assert_eq!(wireguard.private_key, Secret::Hidden);
+            assert_eq!(wireguard.peers[0].preshared_key, Secret::Hidden);
+        }
+    }
+    assert_eq!(nm.permission(Action::Modify).await.unwrap(), Permission::Granted);
+    nm.local_networks().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn a_tunnel_goes_up_and_down() {
+    let nm = Daemon::start().await.nm();
+    let mut changes = nm.changes().await.unwrap();
+    let id = ProfileId(GNOME_WIREGUARD.to_owned());
+    if let Err(e) = nm.up(&id).await {
+        assert!(matches!(e, Error::ConnectFailed(_)), "{e:?}");
+        assert!(!Path::new("/sys/module/wireguard").exists(), "{e}");
+        println!("SKIPPED: this kernel has no WireGuard");
+        return;
+    }
+    let event = futures_util::StreamExt::next(&mut changes);
+    tokio::time::timeout(Duration::from_secs(1), event).await.expect("a change was announced");
+
+    let status = nm.statuses().await.unwrap().remove(&id).unwrap();
+    assert_eq!(status.state, ConnState::Up);
+    assert_eq!(status.interface.as_deref(), Some("wggnome"));
+    assert_eq!(status.addresses, ["10.20.0.2".parse::<std::net::IpAddr>().unwrap()]);
+    assert!(status.traffic.is_some());
+    // The tunnel's own network is not a local one.
+    let local = nm.local_networks().await.unwrap();
+    assert!(local.iter().all(|network| network.interface != "wggnome"));
+
+    nm.up(&id).await.unwrap();
+    nm.down(&id).await.unwrap();
+    assert!(!nm.statuses().await.unwrap().contains_key(&id));
+    nm.down(&id).await.unwrap();
 }
