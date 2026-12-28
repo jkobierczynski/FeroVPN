@@ -33,6 +33,8 @@ const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 
 /// Longer than NetworkManager lets a user think about a password.
 const UP_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a new connection may take to show its addresses.
+const ADDRESS_TIMEOUT: Duration = Duration::from_secs(2);
 const DOWN_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(50);
 
@@ -305,7 +307,22 @@ impl Backend for NetworkManager {
         if self.active_with(id).await?.is_some_and(|active| active.state() == ACTIVATED) {
             return Ok(());
         }
-        self.activate_and_wait(&path).await.map_err(|e| denied(e, Action::Control))
+        self.activate_and_wait(&path).await.map_err(|e| denied(e, Action::Control))?;
+
+        // NetworkManager says that it is up shortly before it shows the addresses. A
+        // connection can also have none, so this is no failure.
+        let addresses = async {
+            while let Ok(Some(active)) = self.active_with(id).await {
+                let nets = self.nets(&active.properties).await;
+                let link_local = |ip| matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local());
+                if nets.iter().any(|(_, net)| !link_local(net.addr())) {
+                    break;
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        };
+        let _ = tokio::time::timeout(ADDRESS_TIMEOUT, addresses).await;
+        Ok(())
     }
 
     async fn down(&self, id: &ProfileId) -> Result<(), Error> {

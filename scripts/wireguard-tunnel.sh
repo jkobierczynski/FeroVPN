@@ -19,7 +19,7 @@ tmux=(tmux -u -S "$work/tmux" -f /dev/null)
 cleanup() {
     "${tmux[@]}" kill-server 2>/dev/null || true
     ip netns del ferovpn-peer 2>/dev/null || true
-    rm -rf "$work"
+    rm -rf "$work" ${peer_file:+"$peer_file"}
 }
 trap cleanup EXIT
 cd "$work"
@@ -50,11 +50,14 @@ ip addr add 192.0.2.10/24 dev uplink
 ip link set uplink up
 ip -n ferovpn-peer addr add 192.0.2.1/24 dev eth0
 ip -n ferovpn-peer link set eth0 up
-(umask 077; wg genkey > "$work/peer.key")
-peer_key=$(wg pubkey < "$work/peer.key")
+# Ubuntu's AppArmor profile lets wg read key files only here.
+mkdir -p /etc/wireguard
+peer_file=$(mktemp /etc/wireguard/ferovpn-test-XXXXXX)
+wg genkey > "$peer_file"
+peer_key=$(wg pubkey < "$peer_file")
 if ip -n ferovpn-peer link add wg0 type wireguard 2>/dev/null; then
     has_wireguard=1
-    ip netns exec ferovpn-peer wg set wg0 listen-port 51820 private-key "$work/peer.key"
+    ip netns exec ferovpn-peer wg set wg0 listen-port 51820 private-key "$peer_file"
     ip -n ferovpn-peer addr add 10.99.0.1/24 dev wg0
     ip -n ferovpn-peer link set wg0 up
 fi

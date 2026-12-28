@@ -506,21 +506,9 @@ async fn a_tunnel_goes_up_and_down() {
     let status = nm.statuses().await.unwrap().remove(&id).unwrap();
     assert_eq!(status.state, ConnState::Up);
     assert_eq!(status.interface.as_deref(), Some("wggnome"));
-    // The IPv6 address of the link can be there before the one from the profile.
-    let expected: std::net::IpAddr = "10.20.0.2".parse().unwrap();
-    let start = std::time::Instant::now();
-    loop {
-        let addresses = nm.statuses().await.unwrap().remove(&id).unwrap().addresses;
-        if addresses.contains(&expected) {
-            println!("the address was reported after {:?}", start.elapsed());
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(5) {
-            let shown = Command::new("nmcli").args(["device", "show", "wggnome"]).output().unwrap();
-            panic!("only {addresses:?}\n{}", String::from_utf8_lossy(&shown.stdout));
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The link-local IPv6 address can be there too.
+    let address = "10.20.0.2".parse::<std::net::IpAddr>().unwrap();
+    assert!(status.addresses.contains(&address), "{:?}", status.addresses);
     assert!(status.traffic.is_some());
     // The tunnel's own network is not a local one.
     let local = nm.local_networks().await.unwrap();
