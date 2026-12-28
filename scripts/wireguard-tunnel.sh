@@ -30,7 +30,13 @@ type_text() { "${tmux[@]}" send-keys -l -- "$1"; }
 fail() {
     echo "FAILED: $*" >&2
     screen >&2 || true
-    tail -5 "$FEROVPN_NM_LOG" >&2
+    {
+        wg show
+        ip netns exec ferovpn-peer wg show
+        ip address
+        ip route show table all
+        tail -40 "$FEROVPN_NM_LOG"
+    } >&2 || true
     exit 1
 }
 # Waits until the screen shows some text.
@@ -40,6 +46,14 @@ see() {
         sleep 0.1
     done
     fail "the screen does not show: $1"
+}
+
+# Waits for an answer through the tunnel. WireGuard repeats a lost handshake only after
+# five seconds, so one try is not enough.
+reach_peer() {
+    local start=$SECONDS
+    ping -c 1 -w 20 10.99.0.1 >/dev/null || return
+    echo "    answered after $((SECONDS - start)) s"
 }
 
 # --- the other side ---
@@ -105,7 +119,7 @@ fi
 ip netns exec ferovpn-peer wg set wg0 peer "$own_key" allowed-ips 10.99.0.2/32
 press Enter
 see "● home"
-ping -c 1 -W 5 10.99.0.1 >/dev/null || fail "no answer through the tunnel"
+reach_peer || fail "no answer through the tunnel"
 see "received"
 echo "ok: connected in the terminal interface"
 
@@ -123,7 +137,7 @@ see "● home-2"
 [[ $(cat /sys/class/net/wg0/ifindex) == "$index" ]] || fail "saving restarted the tunnel"
 press q
 see "ended"
-ping -c 1 -W 5 10.99.0.1 >/dev/null || fail "quitting closed the tunnel"
+reach_peer || fail "quitting closed the tunnel"
 echo "ok: edited an active profile and quit"
 
 # --- the commands ---
@@ -134,6 +148,6 @@ grep -q "home-2: Up" status.txt || fail "wrong status"
 ! ping -c 1 -W 1 10.99.0.1 >/dev/null || fail "there is an answer without a tunnel"
 "$ferovpn" import home.conf --name copy
 "$ferovpn" up copy
-ping -c 1 -W 5 10.99.0.1 >/dev/null || fail "no answer through the imported tunnel"
+reach_peer || fail "no answer through the imported tunnel"
 "$ferovpn" down copy
 echo "ok: exported, imported and connected with commands"
