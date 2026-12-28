@@ -9,14 +9,11 @@ version = 2
 # Everything here may be part of a GPL-3.0-or-later program.
 allow = [
     "Apache-2.0",
-    "BSD-2-Clause",
     "BSD-3-Clause",
     "GPL-3.0-or-later",
     "ISC",
     "MIT",
-    "MPL-2.0",
     "Unicode-3.0",
-    "Unlicense",
     "Zlib",
 ]
 
