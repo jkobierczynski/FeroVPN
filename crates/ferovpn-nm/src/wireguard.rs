@@ -238,8 +238,9 @@ fn address_edits(
     if (old.dns_search != new.dns_search || moved)
         && strings(settings.get(section, "dns-search")) != search
     {
-        let domains = (!search.is_empty()).then(|| value(search.to_vec()));
-        edits.set_or_unset(section, "dns-search", domains);
+        // NetworkManager 1.36 always reports a list, so removing the setting would look
+        // like a difference afterwards.
+        edits.set(section, "dns-search", value(search.to_vec()));
     }
 }
 
