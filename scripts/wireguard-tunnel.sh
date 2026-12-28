@@ -48,18 +48,17 @@ see() {
     fail "the screen does not show: $1"
 }
 
-# Waits for an answer through the tunnel. WireGuard repeats a lost handshake only after
-# five seconds, so one try is not enough.
-reach_peer() {
-    local start=$SECONDS
-    ping -c 1 -w 20 10.99.0.1 >/dev/null || return
-    echo "    answered after $((SECONDS - start)) s"
-}
-
 # --- the other side ---
 
 ip netns add ferovpn-peer
 ip link add uplink type veth peer name eth0 netns ferovpn-peer
+# NetworkManager could take the interface over and remove its address.
+unmanaged() { [[ $(nmcli -g GENERAL.STATE device show uplink 2>/dev/null) == 10* ]]; }
+for _ in $(seq 50); do
+    nmcli device set uplink managed no 2>/dev/null && unmanaged && break
+    sleep 0.1
+done
+unmanaged || fail "NetworkManager does not leave uplink alone"
 ip addr add 192.0.2.10/24 dev uplink
 ip link set uplink up
 ip -n ferovpn-peer addr add 192.0.2.1/24 dev eth0
@@ -119,7 +118,7 @@ fi
 ip netns exec ferovpn-peer wg set wg0 peer "$own_key" allowed-ips 10.99.0.2/32
 press Enter
 see "● home"
-reach_peer || fail "no answer through the tunnel"
+ping -c 1 -W 5 10.99.0.1 >/dev/null || fail "no answer through the tunnel"
 see "received"
 echo "ok: connected in the terminal interface"
 
@@ -137,7 +136,7 @@ see "● home-2"
 [[ $(cat /sys/class/net/wg0/ifindex) == "$index" ]] || fail "saving restarted the tunnel"
 press q
 see "ended"
-reach_peer || fail "quitting closed the tunnel"
+ping -c 1 -W 5 10.99.0.1 >/dev/null || fail "quitting closed the tunnel"
 echo "ok: edited an active profile and quit"
 
 # --- the commands ---
@@ -148,6 +147,6 @@ grep -q "home-2: Up" status.txt || fail "wrong status"
 ! ping -c 1 -W 1 10.99.0.1 >/dev/null || fail "there is an answer without a tunnel"
 "$ferovpn" import home.conf --name copy
 "$ferovpn" up copy
-reach_peer || fail "no answer through the imported tunnel"
+ping -c 1 -W 5 10.99.0.1 >/dev/null || fail "no answer through the imported tunnel"
 "$ferovpn" down copy
 echo "ok: exported, imported and connected with commands"
