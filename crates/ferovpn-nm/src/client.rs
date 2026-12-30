@@ -2,6 +2,7 @@ use ferovpn_core::{SaveError, Verification};
 use zbus::wire::{OwnedObjectPath, Variant};
 use zbus::{Connection, DBusError};
 
+use crate::agent::Refusals;
 use crate::dbus::{
     ActiveConnectionProxy, ManagerProxy, SettingsConnectionProxy, SettingsServiceProxy,
 };
@@ -23,6 +24,7 @@ const TIMESTAMP: &str = "connection.timestamp";
 #[derive(Debug, Clone)]
 pub struct NetworkManager {
     pub(crate) bus: Connection,
+    pub(crate) refusals: Refusals,
 }
 
 /// A profile as it was when the user started editing it.
@@ -44,7 +46,7 @@ impl NetworkManager {
     }
 
     pub fn new(bus: Connection) -> Self {
-        Self { bus }
+        Self { bus, refusals: Refusals::default() }
     }
 
     /// Reads a profile for editing. Secrets are not read yet.

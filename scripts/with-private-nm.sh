@@ -92,10 +92,15 @@ export FEROVPN_NM_LOG="$work/nm.log"
 dbus-daemon --config-file="$work/bus.conf" --nofork --nopidfile 2>"$work/bus.log" &
 pids+=($!)
 for _ in $(seq 100); do [[ -S $work/bus ]] && break; sleep 0.05; done
+# OpenVPN runs the plugin's helper without environment, so it looks in the usual place.
+mkdir -p "$root/run/dbus"
+mount -t tmpfs -o mode=0755 tmpfs "$root/run/dbus"
+ln -s "$work/bus" "$root/run/dbus/system_bus_socket"
 
+# With --debug it does not go to the background, and logs to standard error.
 # The real daemon does not see a user's proxy settings either.
 env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
-    "${nm[@]}" --no-daemon --config="$work/nm.conf" --config-dir="$work/none" \
+    "${nm[@]}" --debug --config="$work/nm.conf" --config-dir="$work/none" \
     --system-config-dir="$work/none" >"$FEROVPN_NM_LOG" 2>&1 &
 pids+=($!)
 for _ in $(seq 100); do

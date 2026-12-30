@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 
 use crate::profile::{LocalNetwork, ProfileChange, ProfileEntry, ProfileId, Status};
+use crate::secrets::SecretRequest;
 use crate::{Error, Verification};
 
 /// Something the user may need permission for.
@@ -55,6 +56,13 @@ pub trait Backend: Send + Sync {
     async fn local_networks(&self) -> Result<Vec<LocalNetwork>, Error>;
 
     async fn permission(&self, action: Action) -> Result<Permission, Error>;
+
+    /// What to ask the user while a connection starts, for one profile or for all. FeroVPN
+    /// is asked for passwords as long as the stream exists.
+    async fn secret_requests(
+        &self,
+        only: Option<&ProfileId>,
+    ) -> Result<BoxStream<'static, SecretRequest>, Error>;
 
     /// Yields whenever a profile or connection may have changed.
     async fn changes(&self) -> Result<BoxStream<'static, ()>, Error>;

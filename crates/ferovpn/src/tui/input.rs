@@ -31,6 +31,11 @@ impl Input {
         self.text.trim()
     }
 
+    /// With the spaces around it, which can be a part of a password.
+    pub fn exact(&self) -> &str {
+        &self.text
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text().is_empty()
     }

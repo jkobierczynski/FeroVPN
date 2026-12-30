@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use ferovpn_core::backend::{Action, Backend, Permission};
-use ferovpn_core::conf;
+use ferovpn_core::openvpn::{Keeper, Password};
 use ferovpn_core::profile::{Profile, ProfileId};
-use ferovpn_core::{Error, t};
+use ferovpn_core::{Error, conf, import, t};
 
 use super::app::{Command, Completeness, Event, Overview};
 use crate::files;
@@ -28,10 +28,31 @@ impl Command {
 
 /// Whether the user may be asked for a password, for which the terminal is needed.
 pub async fn may_ask(backend: &dyn Backend, command: &Command) -> bool {
-    match command.action() {
-        Some(action) => matches!(backend.permission(action).await, Ok(Permission::Ask)),
-        None => false,
+    let asks =
+        |action| async move { matches!(backend.permission(action).await, Ok(Permission::Ask)) };
+    let Some(action) = command.action() else { return false };
+    if asks(action).await {
+        return true;
     }
+    match command {
+        // NetworkManager may have to replace a password that it stores.
+        Command::Connect(id) | Command::Reconnect(id) => {
+            asks(Action::Modify).await && stores_password(backend, id).await
+        }
+        _ => false,
+    }
+}
+
+async fn stores_password(backend: &dyn Backend, id: &ProfileId) -> bool {
+    let entries = backend.list().await.unwrap_or_default();
+    let is_stored = |password: &Password| *password == Password::Kept(Keeper::System);
+    entries.iter().any(|entry| match &entry.profile {
+        Profile::OpenVpn(profile) if entry.id == *id => {
+            (profile.auth.has_password() && is_stored(&profile.password))
+                || (profile.auth.has_certificate() && is_stored(&profile.key_password))
+        }
+        _ => false,
+    })
 }
 
 pub async fn run(backend: &dyn Backend, command: Command) -> Event {
@@ -58,7 +79,7 @@ pub async fn run(backend: &dyn Backend, command: Command) -> Event {
         Command::Save(change) => Event::Saved(backend.save(&change).await),
         Command::ReadFile(path) => {
             let read = path.clone();
-            let result = tokio::task::spawn_blocking(move || conf::read(&read)).await;
+            let result = tokio::task::spawn_blocking(move || import::read(&read, None)).await;
             let result = match result {
                 Ok(result) => result.map(Box::new).map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
@@ -113,7 +134,7 @@ async fn export(
     Ok(if incomplete { Completeness::KeysMissing } else { Completeness::Complete })
 }
 
-/// Folders and `.conf` files whose path starts with `text`.
+/// Folders, `.conf` and `.ovpn` files whose path starts with `text`.
 fn matching_files(text: &str) -> Vec<String> {
     let (folder, start) = match text.rsplit_once('/') {
         Some((folder, start)) => (format!("{folder}/"), start),
@@ -131,7 +152,7 @@ fn matching_files(text: &str) -> Vec<String> {
             }
             // Follows links, unlike the type in the directory entry.
             let is_folder = file.path().is_dir();
-            (is_folder || name.ends_with(".conf"))
+            (is_folder || name.ends_with(".conf") || name.ends_with(".ovpn"))
                 .then(|| format!("{folder}{name}{}", if is_folder { "/" } else { "" }))
         })
         .collect();
@@ -147,7 +168,7 @@ mod tests {
     #[test]
     fn files_to_import() {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["office.conf", "other.conf", "notes.txt", ".hidden.conf"] {
+        for name in ["office.conf", "other.ovpn", "notes.txt", ".hidden.conf"] {
             std::fs::write(folder.path().join(name), "").unwrap();
         }
         std::fs::create_dir(folder.path().join("old")).unwrap();
@@ -159,7 +180,7 @@ mod tests {
                 .map(|file| file.strip_prefix(&base).unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(found(""), ["office.conf", "old/", "other.conf"]);
+        assert_eq!(found(""), ["office.conf", "old/", "other.ovpn"]);
         assert_eq!(found("of"), ["office.conf"]);
         assert_eq!(found("."), [".hidden.conf"]);
         assert!(matching_files("/does/not/exist/").is_empty());

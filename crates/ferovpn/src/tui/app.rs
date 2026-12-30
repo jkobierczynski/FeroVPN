@@ -1,18 +1,19 @@
 //! What the interface shows and what each key does. No terminal and no backend here:
 //! keys and events go in, commands for [`super::work`] come out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ferovpn_core::backend::Saved;
 use ferovpn_core::check::{Finding, Surroundings, check, has_errors};
-use ferovpn_core::conf::Import;
+use ferovpn_core::import::Import;
 use ferovpn_core::profile::{
-    ConnState, Draft, LocalNetwork, ProfileChange, ProfileEntry, ProfileId, Status,
+    ConnState, Draft, LocalNetwork, Profile, ProfileChange, ProfileEntry, ProfileId, Status,
 };
 use ferovpn_core::review::{Difference, differences};
+use ferovpn_core::secrets::SecretRequest;
 use ferovpn_core::wireguard::interface_name;
 use ferovpn_core::{Error, t};
 
@@ -79,7 +80,7 @@ pub enum Screen {
     Main,
     Editor(Box<Form>),
     ImportPath { path: Input, files: Vec<String>, error: Option<String> },
-    Import(Box<Import>),
+    Import { import: Box<Import>, scroll: u16 },
     Review(Box<Review>),
     Export { id: ProfileId, path: Input, with_secrets: bool, error: Option<String> },
 }
@@ -95,6 +96,8 @@ pub struct Review {
 
 pub enum Popup {
     Help,
+    /// Which type a new profile gets.
+    NewType,
     Message(String),
     Confirm {
         question: String,
@@ -102,6 +105,14 @@ pub enum Popup {
     },
     /// Leaving the editor would lose what was typed.
     Discard,
+}
+
+/// A password or code that a connection is waiting for.
+pub struct Prompt {
+    pub request: SecretRequest,
+    /// One for each field.
+    pub inputs: Vec<Input>,
+    pub focus: usize,
 }
 
 pub struct App {
@@ -122,6 +133,8 @@ pub struct App {
     pub filtering: bool,
     pub screen: Screen,
     pub popup: Option<Popup>,
+    /// The first is shown, above everything else.
+    pub prompts: VecDeque<Prompt>,
     /// Shown until the next key.
     pub notice: Option<String>,
     /// Waiting for a result that changes the screen, so keys wait too.
@@ -147,6 +160,7 @@ impl App {
             filtering: false,
             screen: Screen::Main,
             popup: None,
+            prompts: VecDeque::new(),
             notice: None,
             busy: false,
             quit: false,
@@ -227,7 +241,7 @@ impl App {
                 match (result, &mut self.screen) {
                     (Ok(mut import), _) => {
                         import.avoid_used_interface(&self.entries);
-                        self.screen = Screen::Import(import);
+                        self.screen = Screen::Import { import, scroll: 0 };
                     }
                     (Err(e), Screen::ImportPath { error, .. }) => {
                         *error = Some(t!("file-error", path = path.display(), reason = e));
@@ -314,6 +328,12 @@ impl App {
     // --- keys ---
 
     pub fn paste(&mut self, text: &str) {
+        if let Some(prompt) = self.prompts.front_mut() {
+            if let Some(input) = prompt.inputs.get_mut(prompt.focus) {
+                input.insert(text);
+            }
+            return;
+        }
         if self.popup.is_some() || self.busy {
             return;
         }
@@ -325,7 +345,29 @@ impl App {
         }
     }
 
+    /// Asks the user for what a connection needs.
+    pub fn ask(&mut self, request: SecretRequest) {
+        let inputs = vec![Input::default(); request.fields.len()];
+        self.prompts.push_back(Prompt { request, inputs, focus: 0 });
+    }
+
+    /// Waits until the question on the screen no longer needs an answer.
+    pub async fn withdrawn(&mut self) {
+        match self.prompts.front_mut() {
+            Some(prompt) => prompt.request.withdrawn().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub fn drop_withdrawn(&mut self) {
+        self.prompts.retain(|prompt| !prompt.request.is_withdrawn());
+    }
+
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        if !self.prompts.is_empty() {
+            self.prompt_key(key);
+            return None;
+        }
         self.notice = None;
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             // In the editor this asks first, like Esc.
@@ -346,7 +388,7 @@ impl App {
             Screen::Main => return self.main_key(key),
             Screen::Editor(_) => self.editor_key(key),
             Screen::Review(_) => return self.review_key(key),
-            Screen::Import(_) => return self.import_key(key),
+            Screen::Import { .. } => return self.import_key(key),
             Screen::ImportPath { path, .. } => match key.code {
                 KeyCode::Esc => self.screen = Screen::Main,
                 KeyCode::Enter if !path.is_empty() => {
@@ -372,10 +414,43 @@ impl App {
         None
     }
 
+    fn prompt_key(&mut self, key: KeyEvent) {
+        let Some(prompt) = self.prompts.front_mut() else { return };
+        let last = prompt.inputs.len().saturating_sub(1);
+        let is_ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            // Dropping the question ends the attempt to connect.
+            KeyCode::Esc => drop(self.prompts.pop_front()),
+            _ if is_ctrl_c => drop(self.prompts.pop_front()),
+            KeyCode::Up | KeyCode::BackTab => prompt.focus = prompt.focus.saturating_sub(1),
+            KeyCode::Down | KeyCode::Tab => prompt.focus = (prompt.focus + 1).min(last),
+            KeyCode::Enter if prompt.focus < last => prompt.focus += 1,
+            KeyCode::Enter => {
+                let Some(prompt) = self.prompts.pop_front() else { return };
+                let answers = prompt.inputs.iter().map(|input| input.exact().to_owned().into());
+                // Fails only if the answer came too late.
+                let _ = prompt.request.answer.send(answers.collect());
+            }
+            _ => {
+                if let Some(input) = prompt.inputs.get_mut(prompt.focus) {
+                    input.key(key);
+                }
+            }
+        }
+    }
+
     fn popup_key(&mut self, key: KeyEvent) -> Option<Command> {
         let yes = matches!(key.code, KeyCode::Char('y' | 'Y'));
         let no = matches!(key.code, KeyCode::Char('n' | 'N') | KeyCode::Esc);
         match self.popup.take()? {
+            Popup::NewType => {
+                self.screen = Screen::Editor(Box::new(match key.code {
+                    KeyCode::Char('w' | 'W') => Form::new_wireguard(&self.entries),
+                    KeyCode::Char('o' | 'O') => Form::new_openvpn(),
+                    _ => return None,
+                }));
+            }
             Popup::Help | Popup::Message(_) => {}
             Popup::Confirm { command, .. } if yes => return self.start(command),
             Popup::Discard if yes => self.screen = Screen::Main,
@@ -419,9 +494,7 @@ impl App {
             KeyCode::End => self.selected = last,
             KeyCode::Char('/') => self.filtering = true,
             KeyCode::Char('?') => self.popup = Some(Popup::Help),
-            KeyCode::Char('n') => {
-                self.screen = Screen::Editor(Box::new(Form::new(&self.entries)));
-            }
+            KeyCode::Char('n') => self.popup = Some(Popup::NewType),
             KeyCode::Char('i') => {
                 let (path, files) = (Input::default(), Vec::new());
                 self.screen = Screen::ImportPath { path, files, error: None };
@@ -465,6 +538,9 @@ impl App {
                 self.busy = true;
                 return Some(Command::Open(id));
             }
+            _ if !matches!(entry.profile, Profile::WireGuard(_)) => {
+                self.popup = Some(Popup::Message(t!("no-export", kind = entry.kind())));
+            }
             _ => {
                 let path = Input::new(&format!("{}.conf", interface_name(&entry.name)));
                 self.screen = Screen::Export { id, path, with_secrets: false, error: None };
@@ -504,16 +580,14 @@ impl App {
                 return Some(Command::Save(Box::new(review.change.clone())));
             }
             KeyCode::Esc => self.screen = Screen::Editor(Box::new(review.form.clone())),
-            KeyCode::Down | KeyCode::Char('j') => review.scroll = review.scroll.saturating_add(1),
-            KeyCode::Up | KeyCode::Char('k') => review.scroll = review.scroll.saturating_sub(1),
-            _ => {}
+            _ => scroll_key(key, &mut review.scroll),
         }
         None
     }
 
     fn import_key(&mut self, key: KeyEvent) -> Option<Command> {
         let around = self.around();
-        let Screen::Import(import) = &self.screen else { return None };
+        let Screen::Import { import, .. } = &self.screen else { return None };
         match key.code {
             KeyCode::Esc => self.screen = Screen::Main,
             KeyCode::Char('e') => {
@@ -527,9 +601,23 @@ impl App {
                 self.busy = true;
                 return Some(Command::Save(Box::new(change)));
             }
-            _ => {}
+            _ => {
+                if let Screen::Import { scroll, .. } = &mut self.screen {
+                    scroll_key(key, scroll);
+                }
+            }
         }
         None
+    }
+}
+
+fn scroll_key(key: KeyEvent, scroll: &mut u16) {
+    match key.code {
+        KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+        KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+        KeyCode::PageDown => *scroll = scroll.saturating_add(10),
+        KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
+        _ => {}
     }
 }
 

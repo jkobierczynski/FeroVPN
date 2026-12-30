@@ -80,6 +80,8 @@ fi
 "${tmux[@]}" new-session -d -x 80 -y 24 "$ferovpn --allow-root; echo ended; sleep 60"
 see "There are no VPN profiles yet"
 press n
+see "w: WireGuard"
+press w
 see "New WireGuard profile"
 type_text home
 press Tab Tab

@@ -4,15 +4,20 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ferovpn_core::backend::Saved;
+use ferovpn_core::check::Field;
+use ferovpn_core::openvpn::{Auth, Keeper, KeyFile, Password};
 use ferovpn_core::profile::{
-    ConnState, Draft, Kind, LocalNetwork, Profile, ProfileChange, ProfileEntry, ProfileId,
+    Config, ConnState, Draft, Kind, LocalNetwork, Profile, ProfileChange, ProfileEntry, ProfileId,
     RawSettings, Status, Traffic,
 };
+use ferovpn_core::secrets::{SecretField, SecretRequest};
 use ferovpn_core::wireguard::Secret;
-use ferovpn_core::{Error, Verification, conf};
+use ferovpn_core::{Error, Verification, conf, import};
 use insta::assert_snapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use tokio::sync::oneshot;
+use zeroize::Zeroizing;
 
 use super::app::{App, Command, Event, Overview, Popup, Screen};
 use super::theme::Theme;
@@ -46,7 +51,7 @@ fn other(id: &str, name: &str, kind: Kind) -> ProfileEntry {
 
 /// As `Command::Open` returns it: with secrets.
 fn home() -> ProfileEntry {
-    let mut wireguard = conf::parse(CONF, "wg0").draft.wireguard;
+    let mut wireguard = conf::parse(CONF, "wg0").draft.config.wireguard().unwrap().clone();
     wireguard.peers[0].stored_as = wireguard.peers[0].public_key;
     entry("1", "home-wg", Profile::WireGuard(wireguard))
 }
@@ -106,6 +111,7 @@ fn write(app: &mut App, text: &str) {
 /// Fills in a form for a new profile, starting from the main screen.
 fn fill_in(app: &mut App) {
     press(app, KeyCode::Char('n'));
+    press(app, KeyCode::Char('w'));
     write(app, "branch");
     press(app, KeyCode::Tab);
     press(app, KeyCode::Tab);
@@ -259,9 +265,10 @@ fn a_new_profile_is_what_was_typed() {
     let draft = save(&mut app);
     assert_eq!(draft.name, "branch");
     // wg0 is taken.
-    assert_eq!(draft.wireguard.interface, "wg1");
-    assert!(draft.wireguard.private_key.known().is_some());
-    let peer = &draft.wireguard.peers[0];
+    let wireguard = draft.config.wireguard().unwrap();
+    assert_eq!(wireguard.interface, "wg1");
+    assert!(wireguard.private_key.known().is_some());
+    let peer = &wireguard.peers[0];
     assert_eq!(peer.public_key.unwrap().to_string(), PEER_KEY);
     assert_eq!(peer.endpoint.as_ref().unwrap().to_string(), "vpn.example.com:51820");
 }
@@ -270,6 +277,7 @@ fn a_new_profile_is_what_was_typed() {
 fn mistakes_keep_the_editor_open() {
     let mut app = app();
     press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('w'));
     let text = screen(&app);
     assert!(!text.contains("Error"), "an empty form is not wrong yet: {text}");
     ctrl(&mut app, 's');
@@ -288,7 +296,7 @@ fn a_mistake_in_a_hidden_field_shows_it() {
     fill_in(&mut app);
     ctrl(&mut app, 't');
     let Screen::Editor(form) = &mut app.screen else { panic!() };
-    form.focus = super::form::Row::Text(ferovpn_core::check::Field::Mtu);
+    form.focus = super::form::Row::Text(Field::Mtu);
     write(&mut app, "9");
     ctrl(&mut app, 't');
     assert!(!screen(&app).contains("  MTU "));
@@ -381,6 +389,192 @@ fn peers_can_be_added_and_removed() {
     ctrl(&mut app, 'x');
     ctrl(&mut app, 'x');
     assert!(!screen(&app).contains("Peer 1"));
+}
+
+// --- OpenVPN ---
+
+const OVPN: &str = include_str!("../../../ferovpn-core/testdata/office.ovpn");
+
+/// As `Command::Open` returns it.
+fn office() -> ProfileEntry {
+    let import = import::parse("client\nremote vpn.example.com\n", "office", None, None);
+    let mut profile = import.draft.config.openvpn().unwrap().clone();
+    profile.auth = Auth::Password;
+    profile.user = "jdoe".into();
+    profile.password = Password::Stored("hunter2".to_owned().into());
+    profile.ca = Some(KeyFile::Inline {
+        name: "ca.crt",
+        content: include_bytes!("../../../ferovpn-core/testdata/ca.crt").to_vec().into(),
+    });
+    entry("5", "office", Profile::OpenVpn(profile.into()))
+}
+
+fn open_office(app: &mut App) {
+    let mut overview = overview();
+    let mut listed = office();
+    if let Profile::OpenVpn(profile) = &mut listed.profile {
+        profile.password = Password::Kept(Keeper::System);
+    }
+    overview.entries.insert(0, listed);
+    app.event(Event::Refreshed(Ok(overview)));
+    app.selected = 0;
+    press(app, KeyCode::Char('e'));
+    app.event(Event::Opened(Ok(Box::new(office()))));
+}
+
+fn import_office(app: &mut App) {
+    press(app, KeyCode::Char('i'));
+    let import = import::parse(OVPN, "office", None, None);
+    app.event(Event::FileRead("office.ovpn".into(), Ok(Box::new(import))));
+}
+
+fn focus(app: &mut App, field: Field) {
+    let Screen::Editor(form) = &mut app.screen else { panic!("not in the editor") };
+    form.focus = super::form::Row::Text(field);
+}
+
+#[test]
+fn a_new_profile_has_a_type() {
+    let mut app = app();
+    press(&mut app, KeyCode::Char('n'));
+    assert_snapshot!(screen(&app));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(matches!(app.screen, Screen::Main) && app.popup.is_none());
+}
+
+#[test]
+fn editor_with_a_new_openvpn_profile() {
+    let mut app = app();
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Char('o'));
+    write(&mut app, "work");
+    press(&mut app, KeyCode::Tab);
+    write(&mut app, "vpn.example.com");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    assert_snapshot!(screen(&app));
+}
+
+#[test]
+fn import_of_an_openvpn_file() {
+    let mut app = app();
+    import_office(&mut app);
+    assert_snapshot!(screen(&app));
+    for _ in 0..4 {
+        press(&mut app, KeyCode::PageDown);
+    }
+    assert_snapshot!("import_of_an_openvpn_file_to_the_end", screen(&app));
+}
+
+#[test]
+fn an_imported_file_gets_a_user_name_in_the_editor() {
+    let mut app = app();
+    import_office(&mut app);
+    press(&mut app, KeyCode::Char('e'));
+    focus(&mut app, Field::User);
+    write(&mut app, "jdoe");
+    assert_snapshot!(screen(&app));
+    let draft = save(&mut app);
+    let mut expected = import::parse(OVPN, "office", None, None).draft;
+    if let Config::OpenVpn(profile) = &mut expected.config {
+        profile.user = "jdoe".into();
+    }
+    assert_eq!(draft, expected);
+}
+
+#[test]
+fn openvpn_details() {
+    let mut app = app();
+    open_office(&mut app);
+    press(&mut app, KeyCode::Esc);
+    assert_snapshot!(screen(&app));
+    // There is no file format for the other types.
+    press(&mut app, KeyCode::Char('o'));
+    assert!(screen(&app).contains("OpenVPN profiles cannot be exported"));
+}
+
+#[test]
+fn a_stored_password_can_be_replaced_or_removed() {
+    let password = |keys: &dyn Fn(&mut App)| {
+        let mut app = app();
+        open_office(&mut app);
+        focus(&mut app, Field::Password);
+        keys(&mut app);
+        assert!(!screen(&app).contains("hunter"));
+        ctrl(&mut app, 's');
+        assert!(!screen(&app).contains("hunter"));
+        let Some(Command::Save(change)) = press(&mut app, KeyCode::Enter) else { panic!() };
+        let ProfileChange::Update { draft, .. } = *change else { panic!() };
+        draft.config.openvpn().unwrap().password.clone()
+    };
+    let new = password(&|app| write(app, " hunter3 "));
+    assert_eq!(new, Password::Stored(" hunter3 ".to_owned().into()));
+    let removed = password(&|app| drop(press(app, KeyCode::Backspace)));
+    assert_eq!(removed, Password::Ask);
+}
+
+// --- passwords for a connection ---
+
+fn request(message: Option<&str>) -> (SecretRequest, oneshot::Receiver<Vec<Zeroizing<String>>>) {
+    let field = |label: &str, echo| SecretField { label: label.into(), echo };
+    let (answer, receiver) = oneshot::channel();
+    let request = SecretRequest {
+        profile: "office".into(),
+        message: message.map(str::to_owned),
+        note: None,
+        fields: vec![field("Password", false), field("Enter your code", true)],
+        answer,
+    };
+    (request, receiver)
+}
+
+#[test]
+fn a_password_and_a_code_are_asked() {
+    let mut app = app();
+    let (request, mut answer) = request(Some("Mind the \u{1b}[31mgap"));
+    app.ask(request);
+    write(&mut app, "hunter2 ");
+    press(&mut app, KeyCode::Enter);
+    app.paste("123456");
+    assert_snapshot!(screen(&app));
+    press(&mut app, KeyCode::Enter);
+    // A space can be a part of a password.
+    let answers = answer.try_recv().unwrap();
+    assert_eq!(answers.iter().map(|a| a.as_str()).collect::<Vec<_>>(), ["hunter2 ", "123456"]);
+    assert!(app.prompts.is_empty());
+}
+
+#[test]
+fn questions_come_one_after_the_other() {
+    let mut app = app();
+    let ((first, mut first_answer), (second, second_answer)) = (request(None), request(None));
+    app.ask(first);
+    app.ask(second);
+    // Nothing else hears the keys.
+    press(&mut app, KeyCode::Char('q'));
+    assert!(!app.quit);
+    press(&mut app, KeyCode::Esc);
+    assert!(first_answer.try_recv().is_err());
+    assert_eq!(app.prompts.len(), 1);
+    // The other one is not needed any more.
+    drop(second_answer);
+    app.drop_withdrawn();
+    assert!(app.prompts.is_empty());
+}
+
+#[test]
+fn a_long_question_leaves_room_for_the_answer() {
+    let mut app = app();
+    let (request, _answer) = request(Some(&"many words ".repeat(300)));
+    app.ask(request);
+    write(&mut app, "secret");
+    let text = screen(&app);
+    assert!(text.contains("> ******") && text.contains("Esc cancel"), "{text}");
+    for (width, height) in [(1, 1), (5, 3), (20, 5), (30, 8), (300, 100)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| view::draw(&app, frame)).unwrap();
+    }
 }
 
 // --- the rest ---

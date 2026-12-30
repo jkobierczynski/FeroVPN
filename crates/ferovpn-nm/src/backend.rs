@@ -8,9 +8,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ferovpn_core::backend::{Action, Backend, Permission, Saved};
 use ferovpn_core::profile::{
-    ConnState, Kind, LocalNetwork, Profile, ProfileChange, ProfileEntry, ProfileId, RawSettings,
-    Status, Traffic,
+    Config, ConnState, Draft, Kind, LocalNetwork, Profile, ProfileChange, ProfileEntry, ProfileId,
+    RawSettings, Status, Traffic,
 };
+use ferovpn_core::secrets::SecretRequest;
 use ferovpn_core::wireguard::is_interface_name;
 use ferovpn_core::{Error, SaveError, Verification, t};
 use futures_util::StreamExt;
@@ -23,10 +24,10 @@ use zbus::{MatchRule, MessageStream};
 
 use crate::client::{Current, UPDATE_BLOCK_AUTOCONNECT, error, read_all};
 use crate::dbus::{ManagerProxy, SettingsServiceProxy};
-use crate::edit::with_secrets;
-use crate::settings::{Section, Settings};
-use crate::wireguard::{dicts, edits, from_settings, new_settings, string};
-use crate::{NetworkManager, OpenProfile, plugins};
+use crate::edit::{Edit, with_secrets};
+use crate::settings::{FLAG_NOT_SAVED, Section, Settings};
+use crate::wireguard::{dicts, string};
+use crate::{NetworkManager, OpenProfile, agent, key_files, openvpn, plugins, wireguard};
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
@@ -158,7 +159,39 @@ impl NetworkManager {
         Ok(to_entry(path, settings, external, plugins))
     }
 
-    async fn create(&self, settings: &Settings) -> Result<Verification, Error> {
+    async fn create(&self, draft: &Draft) -> Result<Saved, Error> {
+        let backend = |e: std::io::Error| SaveError::Backend(e.to_string());
+        let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(backend)?;
+        let uuid = uuid.trim();
+        let (settings, folder, left_out) = match &draft.config {
+            Config::WireGuard(profile) => {
+                (wireguard::new_settings(draft, profile, uuid), None, Vec::new())
+            }
+            Config::OpenVpn(profile) => {
+                let mut profile = profile.clone();
+                let folder = key_files::write(&mut profile, uuid)
+                    .map_err(|e| SaveError::Backend(t!("key-files-failed", reason = e)))?;
+                let mut settings = openvpn::new_settings(draft, &profile, uuid);
+                let left_out = leave_out_unknown(&mut settings);
+                (settings, folder, left_out)
+            }
+        };
+        let result = self.add(&settings).await;
+        if let (Err(_), Some(folder)) = (&result, &folder) {
+            key_files::remove_folder(folder);
+        }
+        let mut verification = result?;
+        if !left_out.is_empty() {
+            match &mut verification {
+                Verification::Differs(names) => names.extend(left_out),
+                Verification::Exact => verification = Verification::Differs(left_out),
+                Verification::Unavailable(_) => {}
+            }
+        }
+        Ok(Saved { id: ProfileId(uuid.to_owned()), verification })
+    }
+
+    async fn add(&self, settings: &Settings) -> Result<Verification, Error> {
         let service = self.settings_service().await?;
         let flags = ADD_TO_DISK | UPDATE_BLOCK_AUTOCONNECT;
         let added = service.add_connection2(settings, flags, HashMap::new()).await;
@@ -182,6 +215,34 @@ impl NetworkManager {
                 }
             }
             Err(e) => Verification::Unavailable(e.to_string()),
+        })
+    }
+
+    /// Makes sure that NetworkManager does not store the answer to a server's question.
+    /// Profiles from before the plugin asked for such answers lack the setting for it.
+    async fn protect_answers(&self, opened: &OpenProfile) {
+        let data = opened.settings.string_map("vpn", "data");
+        let key = openvpn::ANSWER_FLAGS.to_owned();
+        let has_password = data.get("connection-type").is_some_and(|t| t.starts_with("password"));
+        if opened.settings.get_str("vpn", "service-type") == Some(openvpn::SERVICE)
+            && has_password
+            && !data.contains_key(&key)
+            && plugins::unknown_settings(openvpn::SERVICE, std::iter::once(&key)).is_empty()
+            // Not worth a question. Without it, the agent refuses to pass on such an answer.
+            && matches!(self.permission(Action::Modify).await, Ok(Permission::Granted))
+        {
+            let edit = Edit::SetVpnData { key, value: FLAG_NOT_SAVED.to_string() };
+            let _ = self.apply(opened, &[edit]).await;
+        }
+    }
+
+    /// A copy of a profile, made with another program, uses the same files.
+    async fn any_profile_uses(&self, folder: &std::path::Path) -> bool {
+        let Ok(list) = self.list().await else { return true };
+        list.iter().any(|entry| {
+            let opened = entry.raw.0.downcast_ref::<OpenProfile>();
+            let data = opened.map(|opened| opened.settings.string_map("vpn", "data"));
+            data.unwrap_or_default().values().any(|v| openvpn::unescape(v).starts_with(folder))
         })
     }
 
@@ -251,11 +312,21 @@ impl Backend for NetworkManager {
         let read = read_all(&proxy).await.map_err(|e| denied(e.into(), Action::Modify))?;
         let mut entry = to_entry(profile.path, read.settings, false, None)
             .ok_or_else(|| Error::from(SaveError::NotFound))?;
-        if let Profile::WireGuard(wireguard) = &mut entry.profile
-            && let Some(opened) = entry.raw.0.downcast_ref::<OpenProfile>()
-            && let Some(complete) = from_settings(&with_secrets(&opened.settings, &read.secrets)?)
-        {
-            *wireguard = complete;
+        let opened = entry.raw.0.downcast_ref::<OpenProfile>();
+        let settings = &opened.ok_or(SaveError::NotFound)?.settings;
+        let complete = with_secrets(settings, &read.secrets)?;
+        match &mut entry.profile {
+            Profile::WireGuard(profile) => {
+                if let Some(complete) = wireguard::from_settings(&complete) {
+                    *profile = complete;
+                }
+            }
+            Profile::OpenVpn(profile) => {
+                if let Some(complete) = openvpn::from_settings(&complete, true) {
+                    **profile = complete;
+                }
+            }
+            Profile::Other { .. } => {}
         }
         Ok(entry)
     }
@@ -263,20 +334,24 @@ impl Backend for NetworkManager {
     async fn save(&self, change: &ProfileChange) -> Result<Saved, Error> {
         match change {
             ProfileChange::Create(draft) => {
-                let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
-                    .map_err(|e| SaveError::Backend(e.to_string()))?;
-                let settings = new_settings(draft, uuid.trim());
-                let verification =
-                    self.create(&settings).await.map_err(|e| denied(e, Action::Modify))?;
-                Ok(Saved { id: ProfileId(uuid.trim().to_owned()), verification })
+                self.create(draft).await.map_err(|e| denied(e, Action::Modify))
             }
             ProfileChange::Update { original, draft } => {
-                let (Some(opened), Some(old)) =
-                    (original.raw.0.downcast_ref::<OpenProfile>(), original.draft())
-                else {
+                let old = original.draft();
+                let opened = original.raw.0.downcast_ref::<OpenProfile>();
+                let (Some(opened), Some(old)) = (opened, old) else {
                     return Err(SaveError::UnsupportedType(original.kind().to_string()).into());
                 };
-                let edits = edits(&opened.settings, &old, draft);
+                let settings = &opened.settings;
+                let edits = match (&old.config, &draft.config) {
+                    (Config::WireGuard(from), Config::WireGuard(to)) => {
+                        wireguard::edits(settings, (&old, from), (draft, to))
+                    }
+                    (Config::OpenVpn(from), Config::OpenVpn(to)) => {
+                        openvpn::edits((&old, from), (draft, to))
+                    }
+                    _ => return Err(SaveError::InvalidEdit(t!("type-cannot-change")).into()),
+                };
                 let verification = if edits.is_empty() {
                     Verification::Exact
                 } else {
@@ -292,7 +367,13 @@ impl Backend for NetworkManager {
         let service = self.settings_service().await?;
         let path = service.get_connection_by_uuid(&id.0).await.map_err(failure)?;
         let result = self.proxy(&path).await?.delete().await;
-        result.map_err(|e| denied(failure(e), Action::Modify))
+        result.map_err(|e| denied(failure(e), Action::Modify))?;
+        if let Some(folder) = key_files::of_profile(&id.0)
+            && !self.any_profile_uses(&folder).await
+        {
+            key_files::remove_folder(&folder);
+        }
+        Ok(())
     }
 
     async fn up(&self, id: &ProfileId) -> Result<(), Error> {
@@ -307,7 +388,14 @@ impl Backend for NetworkManager {
         if self.active_with(id).await?.is_some_and(|active| active.state() == ACTIVATED) {
             return Ok(());
         }
-        self.activate_and_wait(&path).await.map_err(|e| denied(e, Action::Control))?;
+        if let Ok(opened) = self.open(&id.0).await {
+            self.protect_answers(&opened).await;
+        }
+        self.refusals.take(&id.0);
+        self.activate_and_wait(&path).await.map_err(|e| match (e, self.refusals.take(&id.0)) {
+            (Error::ConnectFailed(_), Some(reason)) => Error::ConnectFailed(reason),
+            (e, _) => denied(e, Action::Control),
+        })?;
 
         // NetworkManager says that it is up shortly before it shows the addresses. A
         // connection can also have none, so this is no failure.
@@ -387,6 +475,19 @@ impl Backend for NetworkManager {
         })
     }
 
+    async fn secret_requests(
+        &self,
+        only: Option<&ProfileId>,
+    ) -> Result<BoxStream<'static, SecretRequest>, Error> {
+        let only = only.map(|id| id.0.clone());
+        let requests = agent::start(&self.bus, only, self.refusals.clone()).await;
+        let requests = requests.map_err(failure)?;
+        Ok(futures_util::stream::unfold(requests, |mut requests| async {
+            requests.recv().await.map(|request| (request, requests))
+        })
+        .boxed())
+    }
+
     async fn changes(&self) -> Result<BoxStream<'static, ()>, Error> {
         let from_nm = MatchRule::builder()
             .msg_type(Type::Signal)
@@ -448,7 +549,7 @@ fn to_entry(
     let text = |section, key| settings.get_str(section, key).unwrap_or_default().to_owned();
     let mut problem = None;
     let profile = match settings.get_str("connection", "type")? {
-        "wireguard" => match from_settings(&settings) {
+        "wireguard" => match wireguard::from_settings(&settings) {
             Some(wireguard) if !external => Profile::WireGuard(wireguard),
             _ => {
                 problem = external.then(|| t!("made-by-another-program"));
@@ -468,7 +569,11 @@ fn to_entry(
             };
             let data = settings.string_map("vpn", "data");
             let user = data.get("username").or_else(|| data.get("user")).cloned();
-            Profile::Other { kind, gateway: data.get(gateway).cloned(), user }
+            let openvpn = (kind == Kind::OpenVpn).then(|| openvpn::from_settings(&settings, false));
+            match openvpn.flatten() {
+                Some(profile) => Profile::OpenVpn(profile.into()),
+                None => Profile::Other { kind, gateway: data.get(gateway).cloned(), user },
+            }
         }
         _ => return None,
     };
@@ -481,6 +586,19 @@ fn to_entry(
         problem,
         raw: RawSettings(Arc::new(OpenProfile { path, settings })),
     })
+}
+
+/// Removes settings that the installed plugin does not know, and returns their names.
+fn leave_out_unknown(settings: &mut Settings) -> Vec<String> {
+    let data = settings.string_map("vpn", "data");
+    let mut unknown = plugins::unknown_settings(openvpn::SERVICE, data.keys());
+    for key in &unknown {
+        let removed = Edit::UnsetVpnData { key: key.clone() }.apply(settings);
+        removed.expect("a single entry can be removed");
+    }
+    // Where the plugin does not know this one, there is nothing to protect.
+    unknown.retain(|key| key != openvpn::ANSWER_FLAGS);
+    unknown.into_iter().map(|key| format!("vpn.data.{key}")).collect()
 }
 
 /// NetworkManager updates its own counters only if somebody asks it to.
@@ -530,6 +648,7 @@ fn failure_reason(reason: u32) -> String {
         10 => t!("reason-login"),
         11 => t!("reason-deleted"),
         13 | 14 => t!("reason-device"),
+        0 | 1 => t!("reason-unknown"),
         _ => t!("reason-other", number = reason),
     }
 }

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use ipnet::IpNet;
 
+use crate::openvpn::OvpnProfile;
 use crate::wireguard::WgProfile;
 
 /// The backend's own identifier: for NetworkManager, the UUID.
@@ -43,6 +44,7 @@ impl fmt::Debug for RawSettings {
 #[derive(Debug, Clone)]
 pub enum Profile {
     WireGuard(WgProfile),
+    OpenVpn(Box<OvpnProfile>),
     /// Listed and connectable, not editable.
     Other {
         kind: Kind,
@@ -76,18 +78,19 @@ impl ProfileEntry {
     pub fn kind(&self) -> Kind {
         match &self.profile {
             Profile::WireGuard(_) => Kind::WireGuard,
+            Profile::OpenVpn(_) => Kind::OpenVpn,
             Profile::Other { kind, .. } => kind.clone(),
         }
     }
 
     /// The parts that can be edited, if FeroVPN can edit this type.
     pub fn draft(&self) -> Option<Draft> {
-        let Profile::WireGuard(wireguard) = &self.profile else { return None };
-        Some(Draft {
-            name: self.name.clone(),
-            autoconnect: self.autoconnect,
-            wireguard: wireguard.clone(),
-        })
+        let config = match &self.profile {
+            Profile::WireGuard(profile) => Config::WireGuard(profile.clone()),
+            Profile::OpenVpn(profile) => Config::OpenVpn(profile.clone()),
+            Profile::Other { .. } => return None,
+        };
+        Some(Draft { name: self.name.clone(), autoconnect: self.autoconnect, config })
     }
 }
 
@@ -96,7 +99,24 @@ impl ProfileEntry {
 pub struct Draft {
     pub name: String,
     pub autoconnect: bool,
-    pub wireguard: WgProfile,
+    pub config: Config,
+}
+
+/// The settings that depend on the type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Config {
+    WireGuard(WgProfile),
+    OpenVpn(Box<OvpnProfile>),
+}
+
+impl Config {
+    pub fn wireguard(&self) -> Option<&WgProfile> {
+        if let Config::WireGuard(profile) = self { Some(profile) } else { None }
+    }
+
+    pub fn openvpn(&self) -> Option<&OvpnProfile> {
+        if let Config::OpenVpn(profile) = self { Some(profile) } else { None }
+    }
 }
 
 #[derive(Debug, Clone)]

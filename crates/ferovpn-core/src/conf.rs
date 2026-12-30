@@ -1,13 +1,12 @@
 //! Import and export of `wg-quick` files.
 
 use std::fmt::Write;
-use std::io::{self, Read};
-use std::path::Path;
 
 use zeroize::Zeroizing;
 
-use crate::check::{Field, Finding, Level, PeerField, Surroundings, check, free_interface};
-use crate::profile::{Draft, ProfileEntry};
+use crate::check::{Field, Finding, PeerField};
+use crate::import::{Dropped, Import};
+use crate::profile::{Config, Draft};
 use crate::review::join;
 use crate::t;
 use crate::text::clean;
@@ -15,81 +14,6 @@ use crate::wireguard::{
     Secret, WgPeer, WgProfile, interface_name, items, parse_dns, parse_firewall_mark,
     parse_keepalive, parse_mtu, parse_net, parse_port, parse_public_key, parse_secret_key,
 };
-
-/// Far more than a real file needs. A larger one is not read into memory.
-const MAX_SIZE: u64 = 1024 * 1024;
-
-/// What a file contained. Nothing in it has been run or saved.
-#[derive(Debug, Clone)]
-pub struct Import {
-    pub draft: Draft,
-    /// What could not be read, by line.
-    pub findings: Vec<Finding>,
-    /// Settings that FeroVPN cannot carry over.
-    pub dropped: Vec<Dropped>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Dropped {
-    pub line: usize,
-    pub setting: String,
-}
-
-impl Import {
-    /// Picks another interface if a profile already uses this one. Many files are called
-    /// `wg0.conf`.
-    pub fn avoid_used_interface(&mut self, profiles: &[ProfileEntry]) {
-        let interface = &mut self.draft.wireguard.interface;
-        let free = free_interface(interface, profiles);
-        if free != *interface {
-            let message = t!("interface-renamed", old = interface, new = free);
-            self.findings.push(Finding::warning(Field::Interface, message));
-            *interface = free;
-        }
-    }
-
-    /// What is wrong with the file and with the profile it would become.
-    pub fn all_findings(&self, around: Surroundings<'_>) -> Vec<Finding> {
-        let mut findings = self.findings.clone();
-        // A field that could not be read is not also missing.
-        let unread = |finding: &Finding| {
-            finding.field.is_some()
-                && self.findings.iter().any(|f| f.level == Level::Error && f.field == finding.field)
-        };
-        findings.extend(check(&self.draft, around).into_iter().filter(|f| !unread(f)));
-        findings
-    }
-}
-
-/// Reads a file, and warns if other users can read the key in it.
-pub fn read(path: &Path) -> io::Result<Import> {
-    let file = std::fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::Error::other(t!("not-a-file")));
-    }
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let mut import = parse(&read_limited(file)?, &stem);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o044 != 0 {
-            let message = t!("key-file-readable");
-            import.findings.push(Finding::warning(Field::PrivateKey, message));
-        }
-    }
-    Ok(import)
-}
-
-pub fn read_limited(source: impl Read) -> io::Result<Zeroizing<String>> {
-    // With the full capacity from the start, no copies of the keys stay behind.
-    let mut text = Zeroizing::new(String::with_capacity(64 * 1024));
-    source.take(MAX_SIZE + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_SIZE {
-        return Err(io::Error::other(t!("file-too-large")));
-    }
-    Ok(text)
-}
 
 #[derive(Clone, Copy)]
 enum Section {
@@ -157,7 +81,8 @@ pub fn parse(text: &str, name: &str) -> Import {
             }
         }
     }
-    let draft = Draft { name: name.to_owned(), autoconnect: false, wireguard: profile };
+    let config = Config::WireGuard(profile);
+    let draft = Draft { name: name.to_owned(), autoconnect: false, config };
     Import { draft, findings, dropped }
 }
 
@@ -318,11 +243,15 @@ AllowedIPs =
 PersistentKeepalive = off
 ";
 
+    fn wireguard(import: &Import) -> WgProfile {
+        import.draft.config.wireguard().unwrap().clone()
+    }
+
     #[test]
     fn a_full_file() {
         let import = parse(FILE, "office vpn");
         assert_eq!(import.findings, []);
-        let Draft { name, wireguard: profile, .. } = import.draft;
+        let (name, profile) = (import.draft.name.clone(), wireguard(&import));
         assert_eq!((name.as_str(), profile.interface.as_str()), ("office vpn", "office-vpn"));
         assert_eq!(join(&profile.addresses), "10.0.0.2/24, fd00::2/64, 10.9.9.9/32");
         assert_eq!(join(&profile.dns), "10.0.0.1");
@@ -365,35 +294,18 @@ PersistentKeepalive = off
     #[test]
     fn a_table_that_is_off_is_carried_over() {
         let import = parse("[Interface]\nTable = off", "x");
-        assert!(!import.draft.wireguard.routes);
+        assert!(!wireguard(&import).routes);
         assert!(import.dropped.is_empty());
     }
 
     #[test]
     fn export_leaves_secrets_out_unless_asked() {
-        let profile = parse(FILE, "x").draft.wireguard;
+        let profile = wireguard(&parse(FILE, "x"));
         let text = export(&profile, false);
         assert!(!text.contains("+H8vNQ") && !text.contains("2HSe6p"), "{}", *text);
         assert!(text.contains("# PrivateKey: "));
         let text = export(&profile, true);
         assert!(text.contains("+H8vNQ") && text.contains("2HSe6p"));
-    }
-
-    #[test]
-    fn reading_checks_size_and_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("wg7.conf");
-        std::fs::write(&path, FILE).unwrap();
-        let findings = |mode| {
-            std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
-            read(&path).unwrap().findings.len()
-        };
-        assert_eq!((findings(0o600), findings(0o644)), (0, 1));
-        assert_eq!(read(&path).unwrap().draft.wireguard.interface, "wg7");
-        std::fs::write(&path, "#".repeat(MAX_SIZE as usize + 1)).unwrap();
-        assert!(read(&path).is_err());
-        assert!(read(folder.path()).is_err());
     }
 
     fn any_profile() -> impl Strategy<Value = WgProfile> {
@@ -445,9 +357,9 @@ PersistentKeepalive = off
         #[test]
         fn an_exported_file_can_be_imported(profile in any_profile()) {
             let import = parse(&export(&profile, true), "x");
-            prop_assert_eq!(import.findings, []);
-            prop_assert_eq!(import.dropped, []);
-            prop_assert_eq!(import.draft.wireguard, profile);
+            prop_assert_eq!(&import.findings, &[]);
+            prop_assert_eq!(&import.dropped, &[]);
+            prop_assert_eq!(wireguard(&import), profile);
         }
 
         #[test]

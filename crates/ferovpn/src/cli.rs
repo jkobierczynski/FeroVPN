@@ -9,15 +9,15 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand, ValueEnum};
 use ferovpn_core::backend::{Action, Backend, Permission};
 use ferovpn_core::check::{Finding, Surroundings, has_errors};
-use ferovpn_core::conf::{self, Import};
-use ferovpn_core::profile::{Profile, ProfileChange, ProfileEntry, ProfileId, Status};
+use ferovpn_core::import::{self, FileType, Import};
+use ferovpn_core::profile::{Config, Profile, ProfileChange, ProfileEntry, ProfileId, Status};
 use ferovpn_core::text::clean;
-use ferovpn_core::{Error, SaveError, t};
+use ferovpn_core::{Error, SaveError, conf, t};
 use ferovpn_nm::NetworkManager;
 use serde_json::Value;
 
 use crate::polkit::TerminalAgent;
-use crate::{files, output, ssh, tui};
+use crate::{files, output, prompt, ssh, tui};
 
 /// VPN profile manager for the Linux terminal.
 ///
@@ -50,6 +50,9 @@ enum Command {
         json: bool,
     },
     /// Connect
+    ///
+    /// Passwords and one-time codes are asked for in the terminal. If standard input is not
+    /// a terminal, each is one line of it.
     Up {
         /// Name or UUID
         profile: String,
@@ -68,13 +71,17 @@ enum Command {
     },
     /// Create a profile from a file
     Import {
-        /// A wg-quick file, or - for standard input
+        /// A wg-quick or OpenVPN file, or - for standard input
         file: PathBuf,
-        #[arg(long = "type", value_enum, default_value_t = ImportType::Wireguard)]
-        kind: ImportType,
+        /// Type of the file, if its content does not make that clear
+        #[arg(long = "type", value_enum)]
+        kind: Option<ImportType>,
         /// Name of the new profile, instead of the file's name
         #[arg(long)]
         name: Option<String>,
+        /// User name for an OpenVPN server
+        #[arg(long)]
+        user: Option<String>,
     },
     /// Write a WireGuard profile as a wg-quick file
     Export {
@@ -146,9 +153,6 @@ type Result<T = ()> = std::result::Result<T, Failure>;
 
 pub async fn run(args: Args) -> Result {
     let command = match args.command {
-        Some(Command::Import { kind: ImportType::Openvpn, .. }) => {
-            return Err(Failure::new(Failure::ARGUMENTS, t!("no-openvpn-import")));
-        }
         None if rustix::process::geteuid().is_root() && !args.allow_root => {
             return Err(Failure::new(Failure::GENERAL, t!("refuse-root")));
         }
@@ -169,7 +173,13 @@ pub async fn run(args: Args) -> Result {
         Command::Up { profile } => up(backend, &profile).await,
         Command::Down { profile } => down(backend, &profile).await,
         Command::Status { profile, json } => status(backend, profile.as_deref(), json).await,
-        Command::Import { file, name, .. } => import(backend, &file, name).await,
+        Command::Import { file, kind, name, user } => {
+            let kind = kind.map(|kind| match kind {
+                ImportType::Wireguard => FileType::WireGuard,
+                ImportType::Openvpn => FileType::OpenVpn,
+            });
+            import(backend, &file, kind, name, user).await
+        }
         Command::Export { profile, output, with_secrets } => {
             export(backend, &profile, output.as_deref(), with_secrets).await
         }
@@ -216,8 +226,10 @@ async fn show(backend: &dyn Backend, profile: &str, json: bool) -> Result {
 
 async fn up(backend: &dyn Backend, profile: &str) -> Result {
     let entry = find(backend.list().await?, profile)?;
-    let _agent = TerminalAgent::if_needed(backend, Action::Control).await;
-    backend.up(&entry.id).await?;
+    // Storing a new password takes permission to change the profile.
+    let _agent = TerminalAgent::if_needed(backend, &[Action::Control, Action::Modify]).await;
+    let mut requests = prompt::requests(backend, Some(&entry.id)).await;
+    prompt::answering(&mut requests, backend.up(&entry.id)).await?;
     println!("{}", t!("connected", name = entry.name));
     Ok(())
 }
@@ -232,7 +244,7 @@ async fn down(backend: &dyn Backend, profile: &str) -> Result {
     if carries_ssh && std::io::stdin().is_terminal() && !confirm(&t!("ssh-question"))? {
         return Err(Failure::new(Failure::GENERAL, String::new()));
     }
-    let _agent = TerminalAgent::if_needed(backend, Action::Control).await;
+    let _agent = TerminalAgent::if_needed(backend, &[Action::Control]).await;
     backend.down(&entry.id).await?;
     println!("{}", t!("disconnected", name = entry.name));
     Ok(())
@@ -268,30 +280,57 @@ fn print_status(entry: &ProfileEntry, status: &Status) {
     }
 }
 
-async fn import(backend: &dyn Backend, file: &Path, name: Option<String>) -> Result {
+async fn import(
+    backend: &dyn Backend,
+    file: &Path,
+    kind: Option<FileType>,
+    name: Option<String>,
+    user: Option<String>,
+) -> Result {
     let mut import = if file == Path::new("-") {
         let Some(name) = &name else {
             return Err(Failure::new(Failure::ARGUMENTS, t!("stdin-needs-name")));
         };
-        conf::parse(&conf::read_limited(std::io::stdin())?, name)
+        import::parse(&import::read_limited(std::io::stdin())?, name, None, kind)
     } else {
-        conf::read(file).map_err(|e| Failure::file(file, e))?
+        import::read(file, kind).map_err(|e| Failure::file(file, e))?
     };
     if let Some(name) = name {
         import.draft.name = name;
     }
+    set_user(&mut import, user).await?;
     let entries = backend.list().await?;
     import.avoid_used_interface(&entries);
     print_import(&import);
     check_and_print(backend, &entries, &import, None).await?;
 
-    let _agent = TerminalAgent::if_needed(backend, Action::Modify).await;
+    let _agent = TerminalAgent::if_needed(backend, &[Action::Modify]).await;
     let name = import.draft.name.clone();
     let saved = backend.save(&ProfileChange::Create(import.draft)).await?;
     if let Some(warning) = saved.verification.warning() {
         eprintln!("{warning}");
     }
     println!("{}", t!("created", name = name, id = saved.id));
+    Ok(())
+}
+
+/// A file does not say who will use it.
+async fn set_user(import: &mut Import, user: Option<String>) -> Result {
+    let profile = match &mut import.draft.config {
+        Config::OpenVpn(profile) if profile.auth.has_password() => profile,
+        _ if user.is_some() => {
+            return Err(Failure::new(Failure::ARGUMENTS, t!("user-not-needed")));
+        }
+        _ => return Ok(()),
+    };
+    if let Some(user) = user {
+        profile.user = user;
+    } else if profile.user.is_empty() && std::io::stdin().is_terminal() {
+        let Some(user) = prompt::ask(&t!("label-user"), true).await else {
+            return Err(Failure::new(Failure::GENERAL, String::new()));
+        };
+        profile.user = user.trim().to_owned();
+    }
     Ok(())
 }
 
@@ -303,7 +342,7 @@ async fn export(
 ) -> Result {
     let mut entry = find(backend.list().await?, profile)?;
     if with_secrets {
-        let _agent = TerminalAgent::if_needed(backend, Action::Modify).await;
+        let _agent = TerminalAgent::if_needed(backend, &[Action::Modify]).await;
         entry = backend.read(&entry.id).await?;
     }
     let Profile::WireGuard(profile) = &entry.profile else {
@@ -326,7 +365,7 @@ async fn check_target(backend: &dyn Backend, target: &str) -> Result {
     let path = Path::new(target);
     let named = entries.iter().any(|entry| entry.name == target || entry.id.0 == target);
     if !named && path.exists() {
-        let mut import = conf::read(path).map_err(|e| Failure::file(path, e))?;
+        let mut import = import::read(path, None).map_err(|e| Failure::file(path, e))?;
         import.avoid_used_interface(&entries);
         print_import(&import);
         check_and_print(backend, &entries, &import, None).await?;

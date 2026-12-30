@@ -59,7 +59,7 @@ jobs:
               --no-run --message-format=json | jq -r '.executable // empty' > $test
           done
           cargo build --locked --target x86_64-unknown-linux-musl -p ferovpn
-      - run: sudo modprobe wireguard
+      - run: sudo modprobe -a wireguard tun
       - name: Start the distribution
         env:
           INSTALL: ${{ matrix.install }}
@@ -78,6 +78,11 @@ jobs:
         run: >-
           docker exec distribution
           scripts/with-private-nm.sh scripts/wireguard-tunnel.sh
+          target/x86_64-unknown-linux-musl/debug/ferovpn
+      - name: Log in to OpenVPN servers
+        run: >-
+          docker exec distribution
+          scripts/with-private-nm.sh scripts/openvpn-login.sh
           target/x86_64-unknown-linux-musl/debug/ferovpn
       - name: Log in to OpenConnect gateways
         run: >-

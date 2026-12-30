@@ -33,6 +33,9 @@ pub enum Edit {
         key: String,
         value: String,
     },
+    UnsetVpnSecret {
+        key: String,
+    },
     SetPeer {
         public_key: String,
         key: String,
@@ -84,7 +87,9 @@ impl Edit {
                 format!("{section}.{key}")
             }
             Edit::SetVpnData { key, .. } | Edit::UnsetVpnData { key } => format!("vpn.data.{key}"),
-            Edit::SetVpnSecret { key, .. } => format!("vpn.secrets.{key}"),
+            Edit::SetVpnSecret { key, .. } | Edit::UnsetVpnSecret { key } => {
+                format!("vpn.secrets.{key}")
+            }
             Edit::SetPeer { public_key, key, .. } | Edit::UnsetPeer { public_key, key } => {
                 format!("wireguard.peers[{public_key}].{key}")
             }
@@ -130,6 +135,9 @@ impl Edit {
             }
             Edit::SetVpnSecret { key, value } => {
                 edit_vpn(settings, "secrets", |map| map.insert(key.clone(), value.clone()));
+            }
+            Edit::UnsetVpnSecret { key } => {
+                edit_vpn(settings, "secrets", |map| map.remove(key));
             }
             Edit::SetPeer { public_key, key, value } => {
                 edit_peer(settings, public_key, |peer| peer.insert(key.clone(), value.clone()))?;

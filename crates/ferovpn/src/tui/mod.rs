@@ -2,7 +2,7 @@
 
 mod app;
 mod form;
-mod input;
+pub mod input;
 mod theme;
 mod view;
 mod work;
@@ -20,7 +20,9 @@ use crossterm::event::{
 use crossterm::execute;
 use ferovpn_core::backend::Backend;
 use ferovpn_core::profile::ConnState;
+use ferovpn_core::secrets::SecretRequest;
 use ferovpn_core::t;
+use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, StreamExt};
 use ratatui::DefaultTerminal;
 use tokio::signal::unix::{SignalKind, signal};
@@ -30,7 +32,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use self::app::{App, Command, Event};
 use self::theme::Theme;
 use crate::polkit::TerminalAgent;
-use crate::ssh;
+use crate::{prompt, ssh};
 
 /// Signals come in bursts, and one refresh covers them all.
 const SETTLE: Duration = Duration::from_millis(100);
@@ -77,6 +79,7 @@ async fn event_loop(
         Err(_) => futures_util::stream::pending().boxed(),
     };
     let mut changes = changes.fuse();
+    let mut requests = prompt::requests(&*backend, None).await;
     start(Command::Refresh);
 
     let mut keys = EventStream::new();
@@ -107,11 +110,20 @@ async fn event_loop(
                 Report::Ask(command) => {
                     // Only one program can read the keyboard at a time.
                     drop(keys);
-                    let event = run_with_terminal(terminal, &*backend, command).await?;
+                    let event =
+                        run_with_terminal(terminal, &*backend, &mut requests, command).await?;
                     keys = EventStream::new();
                     app.event(event)
                 }
             },
+            Some(request) = requests.next() => {
+                app.ask(request);
+                None
+            }
+            () = app.withdrawn() => {
+                app.drop_withdrawn();
+                None
+            }
             Some(()) = changes.next() => {
                 refresh_at.get_or_insert_with(|| Instant::now() + SETTLE);
                 // Takes the rest of the burst without drawing in between.
@@ -149,16 +161,18 @@ fn start(backend: &Arc<dyn Backend>, reports: &UnboundedSender<Report>, command:
     });
 }
 
-/// Leaves the full-screen view while polkit asks for a password.
+/// Leaves the full-screen view while polkit asks for a password. A connection may ask for
+/// its own meanwhile.
 async fn run_with_terminal(
     terminal: &mut DefaultTerminal,
     backend: &dyn Backend,
+    requests: &mut BoxStream<'static, SecretRequest>,
     command: Command,
 ) -> io::Result<Event> {
     close_terminal();
     println!("{}", t!("waiting-for-permission"));
     let agent = TerminalAgent::start().await;
-    let event = work::run(backend, command).await;
+    let event = prompt::answering(requests, work::run(backend, command)).await;
     drop(agent);
     *terminal = open_terminal()?;
     terminal.clear()?;
