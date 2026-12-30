@@ -179,6 +179,8 @@ press C-s
 see "Enter save"
 press Enter
 see "○ office"
+# Old plugins do not know the data ciphers, and FeroVPN says so.
+! grep -q "stored differently" <<<"$(screen)" || press Enter
 folder=$(echo "$HOME"/.cert/ferovpn/*)
 [[ $(stat -c %a "$folder") == 700 ]] || fail "others can open the folder with the keys"
 [[ $(stat -c %a "$folder"/* | sort -u) == 600 ]] || fail "others can read the keys"
@@ -253,6 +255,9 @@ else
     echo "ok: answered a question that came after the password"
 
     # With a stored password, only newer plugins keep the code apart from it.
+    has_password() {
+        nmcli -g vpn.secrets --show-secrets connection show lab | grep -q "password = alice pässwörd"
+    }
     nmcli connection modify lab +vpn.data password-flags=0 vpn.secrets "password=alice pässwörd"
     if nmcli -g vpn.data connection show lab | grep -q challenge-response-flags; then
         code | "$ferovpn" up lab
@@ -261,10 +266,10 @@ else
     else
         refuse "would store it for all users" "$ferovpn" up lab < <(code)
     fi
+    has_password || has_password || fail "something else took the place of the password"
 fi
-nmcli -g vpn.secrets --show-secrets connection show lab > secrets.txt
-! grep -v "^$\|^password = alice pässwörd$" secrets.txt || fail "NetworkManager stored a code"
-! grep -rqsE "SCRV1|CRV1|key-secret" /etc/NetworkManager /etc/netplan /run/NetworkManager ||
+# In its answers NetworkManager 1.58 includes what it only has in memory, so look at the files.
+! grep -rsE "challenge-response *[=:]|SCRV1|CRV1|key-secret" /etc/NetworkManager /etc/netplan /run/NetworkManager ||
     fail "NetworkManager stored something from a login"
 ! grep -qE "SCRV1|CRV1|key-secret|alice p" "$FEROVPN_NM_LOG" || fail "a secret is in the log"
 echo "ok: no password or code was stored"

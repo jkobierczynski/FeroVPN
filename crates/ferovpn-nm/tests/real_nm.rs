@@ -23,7 +23,8 @@ use ferovpn_core::profile::{
 use ferovpn_core::wireguard::{Secret, WgProfile};
 use ferovpn_core::{Error, SaveError, Verification, conf, import};
 use ferovpn_nm::{Edit, NetworkManager, Settings};
-use zbus::wire::{OwnedObjectPath, OwnedVariant, Variant};
+use futures_util::{FutureExt, StreamExt};
+use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 use zbus::{Connection, interface};
 
 const NM: &str = "org.freedesktop.NetworkManager";
@@ -483,6 +484,33 @@ async fn an_openvpn_file_becomes_a_profile() {
     assert!(!folder.exists());
 }
 
+/// Otherwise any program on the bus could make FeroVPN ask for a password.
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn only_networkmanager_can_ask_for_passwords() {
+    let own = Connection::system().await.unwrap();
+    let name = own.unique_name().unwrap().to_owned();
+    let mut requests = NetworkManager::new(own).secret_requests(None).await.unwrap();
+
+    let stranger = Connection::system().await.unwrap();
+    let section = |entries: &[(&str, &str)]| -> HashMap<String, Variant<'static>> {
+        let owned = entries.iter().map(|(k, v)| (k.to_string(), Variant::from(v.to_string())));
+        owned.collect()
+    };
+    let connection = HashMap::from([
+        ("connection", section(&[("uuid", GNOME_OPENVPN), ("id", "office")])),
+        ("vpn", section(&[("service-type", "org.freedesktop.NetworkManager.openvpn")])),
+    ]);
+    let hints = ["password"];
+    let body = (connection, ObjectPath::try_from("/x").unwrap(), "vpn", &hints[..], 1u32);
+    let interface = "org.freedesktop.NetworkManager.SecretAgent";
+    let path = "/org/freedesktop/NetworkManager/SecretAgent";
+    let result = stranger.call_method(Some(&name), path, Some(interface), "GetSecrets", &body);
+    let error = result.await.unwrap_err().to_string();
+    assert!(error.contains("NotAuthorized"), "{error}");
+    assert!(requests.next().now_or_never().is_none());
+}
+
 /// A keyring stays the keyring's, unless the user types a password here.
 #[tokio::test]
 #[ignore = "needs a private NetworkManager"]
@@ -599,7 +627,7 @@ async fn unread_changes_do_not_block_other_calls() {
         }
     };
     tokio::time::timeout(Duration::from_secs(30), many_changes).await.expect("the bus is blocked");
-    futures_util::StreamExt::next(&mut changes).await.expect("a change was announced");
+    changes.next().await.expect("a change was announced");
 }
 
 #[tokio::test]
@@ -614,7 +642,7 @@ async fn a_tunnel_goes_up_and_down() {
         println!("SKIPPED: this kernel has no WireGuard");
         return;
     }
-    let event = futures_util::StreamExt::next(&mut changes);
+    let event = changes.next();
     tokio::time::timeout(Duration::from_secs(1), event).await.expect("a change was announced");
 
     let status = nm.statuses().await.unwrap().remove(&id).unwrap();

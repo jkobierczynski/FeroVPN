@@ -16,7 +16,7 @@ use ferovpn_core::secrets::{SecretField, SecretRequest};
 use ferovpn_core::t;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
-use zbus::message::Type;
+use zbus::message::{Header, Type};
 use zbus::wire::{OwnedObjectPath, OwnedVariant};
 use zbus::{Connection, DBusError, MatchRule, MessageStream, interface};
 use zeroize::Zeroizing;
@@ -71,6 +71,7 @@ enum AgentError {
     /// Ends the attempt, and no other agent is asked.
     UserCanceled(String),
     AgentCanceled(String),
+    NotAuthorized(String),
 }
 
 /// Questions that are waiting for the user, by profile and section.
@@ -86,14 +87,21 @@ struct Agent {
 
 #[interface(name = "org.freedesktop.NetworkManager.SecretAgent")]
 impl Agent {
+    #[expect(clippy::too_many_arguments, reason = "NetworkManager decides what it sends")]
     async fn get_secrets(
         &self,
+        #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: Header<'_>,
         connection: Settings,
         path: OwnedObjectPath,
         setting_name: String,
         hints: Vec<String>,
         flags: u32,
     ) -> Result<Settings, AgentError> {
+        // The bus should not let anyone else ask, but its configuration is not ours.
+        if !is_networkmanager(bus, &header).await {
+            return Err(AgentError::NotAuthorized(String::new()));
+        }
         let text = |key| connection.get_str("connection", key).unwrap_or_default().to_owned();
         let (uuid, profile) = (text("uuid"), text("id"));
         // With an empty answer NetworkManager goes on to the next agent. An error could make
@@ -151,6 +159,13 @@ impl Agent {
     fn save_secrets(&self, _connection: Settings, _path: OwnedObjectPath) {}
 
     fn delete_secrets(&self, _connection: Settings, _path: OwnedObjectPath) {}
+}
+
+async fn is_networkmanager(bus: &Connection, header: &Header<'_>) -> bool {
+    let Ok(names) = zbus::fdo::DBusProxy::new(bus).await else { return false };
+    let Ok(name) = NM.try_into() else { return false };
+    let owner = names.get_name_owner(name).await;
+    owner.is_ok_and(|owner| header.sender().is_some_and(|sender| *sender == owner))
 }
 
 fn answer(secrets: StringMap) -> Settings {

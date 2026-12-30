@@ -34,7 +34,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 x25519-dalek = "3"
 x509-cert = { version = "0.3", default-features = false }
-zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service"] }
+zbus = { version = "6.10", default-features = false, features = ["tokio", "proxy", "service"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
