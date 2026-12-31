@@ -14,8 +14,13 @@ base64.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 ipnet.workspace = true
+pkcs1.workspace = true
+pkcs8.workspace = true
+sec1.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 x25519-dalek.workspace = true
+x509-cert.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

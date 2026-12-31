@@ -9,7 +9,7 @@ pub(crate) const FLAG_NOT_SAVED: u32 = 2;
 pub(crate) const FLAG_NOT_REQUIRED: u32 = 4;
 
 pub(crate) type Section = BTreeMap<String, OwnedVariant>;
-type StringMap = BTreeMap<String, String>;
+pub(crate) type StringMap = BTreeMap<String, String>;
 
 /// Map-valued settings whose entries are independent of each other.
 const STRING_MAPS: [(&str, &str); 3] = [("vpn", "data"), ("vpn", "secrets"), ("user", "data")];

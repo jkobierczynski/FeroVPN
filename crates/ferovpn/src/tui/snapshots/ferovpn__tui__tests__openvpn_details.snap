@@ -1,0 +1,28 @@
+---
+source: crates/ferovpn/src/tui/tests.rs
+expression: screen(&app)
+---
+"┌ FeroVPN ───────────────────────────────────────────────────── NetworkManager ┐"
+"│ PROFILES                      │ office                                       │"
+"│ ○ office          OpenVPN     │                                              │"
+"│ ! customer-b      IKEv2       │ Type          OpenVPN                        │"
+"│ ● home-wg         WireGuard   │ State         Down                           │"
+"│ ○ lab red         OpenVPN     │ Warning: Require server cert.: the server's  │"
+"│ ○ office-hq       OpenConnect │ certificate is not checked, so another user  │"
+"│                               │ of this VPN could pretend to be the server   │"
+"│                               │ Autoconnect   no                             │"
+"│                               │ Gateways      vpn.example.com                │"
+"│                               │ Protocol      UDP                            │"
+"│                               │ Authentication password                      │"
+"│                               │ User          jdoe                           │"
+"│                               │ Password      stored for all users           │"
+"│                               │ CA certificate (in the imported file)        │"
+"│                               │ TLS key type  none                           │"
+"│                               │ Compression   none                           │"
+"│                               │ Require server cert. no                      │"
+"│                               │ All traffic   yes                            │"
+"│                               │                                              │"
+"│                               │                                              │"
+"│──────────────────────────────────────────────────────────────────────────────│"
+"│ Enter connect  e edit  n new  i import  o export  x delete  ? help  q quit   │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

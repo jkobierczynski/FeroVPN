@@ -4,6 +4,7 @@ mod cli;
 mod files;
 mod output;
 mod polkit;
+mod prompt;
 mod ssh;
 mod tui;
 

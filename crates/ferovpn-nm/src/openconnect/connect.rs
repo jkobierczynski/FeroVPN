@@ -9,7 +9,7 @@ use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant};
 use zbus::{MatchRule, MessageStream, interface};
 
 use super::session::Session;
-use crate::dbus::ManagerProxy;
+use crate::dbus::{AgentManagerProxy, ManagerProxy};
 use crate::settings::FLAG_NOT_SAVED;
 use crate::{NetworkManager, Settings};
 
@@ -51,16 +51,6 @@ pub enum ConnectError {
     TimedOut,
     #[error("NetworkManager reported an error: {0}")]
     Bus(#[from] zbus::Error),
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.NetworkManager.AgentManager",
-    default_service = "org.freedesktop.NetworkManager",
-    default_path = "/org/freedesktop/NetworkManager/AgentManager"
-)]
-trait AgentManager {
-    fn register(&self, identifier: &str) -> zbus::Result<()>;
-    fn unregister(&self) -> zbus::Result<()>;
 }
 
 /// Hands one session to NetworkManager, once.

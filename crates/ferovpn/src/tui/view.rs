@@ -1,20 +1,19 @@
 //! Drawing. Everything is legible at 80×24.
 
 use ferovpn_core::check::{Field, Finding, Level, PeerField};
-use ferovpn_core::conf::Import;
+use ferovpn_core::import::Import;
 use ferovpn_core::profile::{ConnState, ProfileEntry};
 use ferovpn_core::review::{Difference, differences, yes_no};
 use ferovpn_core::t;
 use ferovpn_core::text::clean;
-use ferovpn_core::wireguard::Secret;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Row, Table, TableState};
 
-use super::app::{App, Popup, Review, Screen};
-use super::form::{self, Form};
+use super::app::{App, Popup, Prompt, Review, Screen};
+use super::form::{self, Choice, Form};
 use super::input::Input;
 use super::theme::Theme;
 use crate::output;
@@ -26,8 +25,9 @@ pub fn draw(app: &App, frame: &mut Frame<'_>) {
     let title = match &app.screen {
         Screen::Main => t!("title-main"),
         Screen::Editor(form) if form.original.is_some() => t!("title-edit"),
-        Screen::Editor(_) => t!("title-new"),
-        Screen::ImportPath { .. } | Screen::Import(_) => t!("title-import"),
+        Screen::Editor(form) if form.is_wireguard() => t!("title-new-wireguard"),
+        Screen::Editor(_) => t!("title-new-openvpn"),
+        Screen::ImportPath { .. } | Screen::Import { .. } => t!("title-import"),
         Screen::Review(_) => t!("title-review"),
         Screen::Export { .. } => t!("title-export"),
     };
@@ -56,6 +56,9 @@ pub fn draw(app: &App, frame: &mut Frame<'_>) {
     if let Some(popup) = &app.popup {
         draw_popup(app.theme, popup, frame);
     }
+    if let Some(prompt) = app.prompts.front() {
+        draw_prompt(app.theme, prompt, frame);
+    }
 }
 
 /// Returns the keys that work here.
@@ -64,15 +67,15 @@ fn draw_screen(app: &App, frame: &mut Frame<'_>, body: Rect) -> String {
         Screen::Main => draw_main(app, frame, body),
         Screen::Editor(form) => {
             draw_editor(app, form, frame, padded(body));
-            t!("keys-editor")
+            if form.is_wireguard() { t!("keys-editor-wireguard") } else { t!("keys-editor") }
         }
         Screen::ImportPath { path, files, error } => {
             let lines = files.iter().map(|file| Line::raw(clean(file))).collect();
             draw_path(app.theme, frame, padded(body), path, error.as_deref(), lines);
             t!("keys-import-path")
         }
-        Screen::Import(import) => {
-            draw_import(app, import, frame, padded(body));
+        Screen::Import { import, scroll } => {
+            draw_import(app, import, *scroll, frame, padded(body));
             t!("keys-import")
         }
         Screen::Review(review) => {
@@ -178,7 +181,7 @@ fn draw_editor(app: &App, form: &Form, frame: &mut Frame<'_>, area: Rect) {
     let findings = form.read(app.around()).findings;
     let due: Vec<_> = findings.iter().filter(|finding| form.is_due(finding)).collect();
     let on_row = |row: form::Row| {
-        let field = move |f: &&&Finding| matches!(row, form::Row::Text(x) if f.field == Some(x));
+        let field = move |f: &&&Finding| matches!(row, form::Row::Text(x) | form::Row::Choice(x) if f.field == Some(x));
         due.iter().find(field).copied()
     };
 
@@ -200,7 +203,7 @@ fn draw_editor(app: &App, form: &Form, frame: &mut Frame<'_>, area: Rect) {
             )));
         }
         items.push(Item::Row(row));
-        if row == form::Row::Text(Field::PrivateKey) {
+        if form.is_wireguard() && row == form::Row::Text(Field::PrivateKey) {
             let key = form.own_public_key().map(|key| key.to_string());
             let label = format!("  {}", t!("field-own-public-key"));
             let label = format!("{label:0$}", usize::from(FORM_LABEL_WIDTH));
@@ -244,7 +247,7 @@ fn draw_row(
     .areas(line);
     let focused = form.focus == row;
     let label = match row {
-        form::Row::Text(field) => field.label(),
+        form::Row::Text(field) | form::Row::Choice(field) => field.label(),
         form::Row::Autoconnect => t!("field-autoconnect"),
         form::Row::Routes => t!("field-routes"),
     };
@@ -255,29 +258,24 @@ fn draw_row(
         frame.render_widget(Line::styled(" !", level_style(theme, finding.level)), mark_area);
     }
 
-    let checkbox = |on: bool| {
+    let form::Row::Text(field) = row else {
         let hint = if focused { t!("space-changes") } else { String::new() };
-        format!("[{}] {hint}", if on { "x" } else { " " })
-    };
-    let field = match row {
-        form::Row::Autoconnect => {
-            return frame.render_widget(Line::raw(checkbox(form.autoconnect)), value_area);
-        }
-        form::Row::Routes => {
-            return frame.render_widget(Line::raw(checkbox(form.routes)), value_area);
-        }
-        form::Row::Text(field) => field,
-    };
-    let input = form.input(field);
-    if input.is_empty() {
-        let placeholder = match form.secret(field) {
-            Some(secret) if secret.stored != Secret::None => t!("secret-set"),
-            Some(_) if field == Field::PrivateKey => t!("secret-missing"),
-            _ => example(field),
+        let text = match form.choice(row) {
+            Some(Choice::On(on)) => format!("[{}] {hint}", if on { "x" } else { " " }),
+            Some(Choice::Word(word)) if focused => format!("{word}  ({hint})"),
+            Some(Choice::Word(word)) => word,
+            None => String::new(),
         };
+        return frame.render_widget(Line::raw(text), value_area);
+    };
+    let Some(input) = form.input(field) else { return };
+    let kept = form.kept(field);
+    let masked = kept.as_ref().is_some_and(|kept| kept.masked);
+    if input.is_empty() {
+        let placeholder = kept.map_or_else(|| example(field), |kept| clean(&kept.text));
         frame.render_widget(Line::styled(placeholder, theme.dim()), value_area);
     }
-    draw_input(frame, value_area, input, focused, form.secret(field).is_some());
+    draw_input(frame, value_area, input, focused, masked);
 }
 
 fn example(field: Field) -> String {
@@ -287,6 +285,14 @@ fn example(field: Field) -> String {
         Field::Peer(_, PeerField::PublicKey) => t!("example-public-key"),
         Field::Peer(_, PeerField::Endpoint) => t!("example-endpoint"),
         Field::Peer(_, PeerField::AllowedIps) => t!("example-allowed-ips"),
+        Field::Gateways => t!("example-gateways"),
+        Field::Port => t!("example-port"),
+        Field::User => t!("example-user"),
+        Field::Ca | Field::Certificate | Field::Key | Field::StaticKey | Field::TlsKey => {
+            t!("example-file")
+        }
+        Field::DataCiphers => t!("example-ciphers"),
+        Field::ServerName => t!("example-server-name"),
         Field::Name | Field::Interface | Field::PrivateKey => String::new(),
         _ => t!("example-optional"),
     }
@@ -319,7 +325,7 @@ fn draw_path(
     draw_lines(theme, frame, rest, lines);
 }
 
-fn draw_import(app: &App, import: &Import, frame: &mut Frame<'_>, area: Rect) {
+fn draw_import(app: &App, import: &Import, scroll: u16, frame: &mut Frame<'_>, area: Rect) {
     let width = area.width.into();
     let mut lines = Vec::new();
     // What needs attention comes first.
@@ -339,7 +345,7 @@ fn draw_import(app: &App, import: &Import, frame: &mut Frame<'_>, area: Rect) {
         lines.push(Line::default());
     }
     lines.extend(difference_lines(app.theme, &differences(None, &import.draft), width));
-    draw_lines(app.theme, frame, area, lines);
+    draw_scrolled(app.theme, frame, area, lines, scroll);
 }
 
 fn draw_review(theme: Theme, review: &Review, frame: &mut Frame<'_>, area: Rect) {
@@ -352,9 +358,7 @@ fn draw_review(theme: Theme, review: &Review, frame: &mut Frame<'_>, area: Rect)
         lines.push(Line::default());
     }
     lines.extend(difference_lines(theme, &review.differences, width));
-    let furthest = lines.len().saturating_sub(area.height.into());
-    let lines = lines.split_off(furthest.min(review.scroll.into()));
-    draw_lines(theme, frame, area, lines);
+    draw_scrolled(theme, frame, area, lines, review.scroll);
 }
 
 fn difference_lines(
@@ -378,6 +382,10 @@ fn difference_lines(
 fn draw_popup(theme: Theme, popup: &Popup, frame: &mut Frame<'_>) {
     let (title, text, keys) = match popup {
         Popup::Help => (t!("title-help"), help(), t!("keys-any")),
+        Popup::NewType => {
+            let types = vec![t!("new-wireguard"), t!("new-openvpn")];
+            (t!("title-new-type"), types, t!("keys-new-type"))
+        }
         Popup::Message(text) => (t!("title-message"), vec![text.clone()], t!("keys-any")),
         Popup::Confirm { question, .. } => {
             (t!("title-question"), vec![question.clone()], t!("keys-yes-no"))
@@ -392,7 +400,14 @@ fn draw_popup(theme: Theme, popup: &Popup, frame: &mut Frame<'_>) {
         .collect();
     lines.push(Line::default());
     lines.push(Line::styled(keys, theme.dim()));
-    let height = (lines.len() as u16 + 2).min(screen.height);
+    let inner = draw_box(theme, frame, &title, width, lines.len() as u16);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Draws an empty box in the middle, and returns the space in it.
+fn draw_box(theme: Theme, frame: &mut Frame<'_>, title: &str, width: u16, lines: u16) -> Rect {
+    let screen = frame.area();
+    let height = (lines + 2).min(screen.height);
     let area =
         Rect { x: (screen.width - width) / 2, y: (screen.height - height) / 2, width, height };
     let block = Block::bordered()
@@ -401,7 +416,62 @@ fn draw_popup(theme: Theme, popup: &Popup, frame: &mut Frame<'_>) {
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines), padded(inner));
+    padded(inner)
+}
+
+fn draw_prompt(theme: Theme, prompt: &Prompt, frame: &mut Frame<'_>) {
+    let width = frame.area().width.saturating_sub(8).min(64);
+    let column = usize::from(width).saturating_sub(4);
+    let request = &prompt.request;
+    let mut above = Vec::new();
+    if let Some(message) = &request.message {
+        above.extend(wrapped("", &clean(message), column, Style::new()));
+        above.push(Line::default());
+    }
+    let mut below = vec![Line::default()];
+    if let Some(note) = &request.note {
+        below.extend(wrapped("", note, column, theme.warning()));
+        below.push(Line::default());
+    }
+    below.push(Line::styled(t!("keys-prompt"), theme.dim()));
+
+    // The label can be a long question from the server.
+    let labels: Vec<Vec<_>> = request
+        .fields
+        .iter()
+        .map(|field| wrapped("", &field.label, column, theme.label()).collect())
+        .collect();
+    let fields: usize = labels.iter().map(|label| label.len() + 1).sum();
+    // The answers must fit, whatever the server says.
+    let space = usize::from(frame.area().height).saturating_sub(2 + fields + below.len());
+    above.truncate(space);
+
+    let title = t!("login-to", name = clean(&request.profile));
+    let height = above.len() + fields + below.len();
+    let area = draw_box(theme, frame, &title, width, height as u16);
+    let mut lines = area.rows();
+    let mut draw = |frame: &mut Frame<'_>, text: Line<'static>| {
+        if let Some(line) = lines.next() {
+            frame.render_widget(text, line);
+        }
+    };
+    above.into_iter().for_each(|line| draw(frame, line));
+    let mut inputs = Vec::new();
+    let mut at = area.y + (height - fields - below.len()) as u16;
+    for (index, label) in labels.into_iter().enumerate() {
+        at += label.len() as u16;
+        label.into_iter().for_each(|line| draw(frame, line));
+        let marker = if index == prompt.focus { "> " } else { "  " };
+        draw(frame, Line::raw(marker));
+        inputs.push(at);
+        at += 1;
+    }
+    below.into_iter().for_each(|line| draw(frame, line));
+    for (index, y) in inputs.into_iter().enumerate().filter(|(_, y)| *y < area.bottom()) {
+        let field = Rect { x: area.x + 2, y, width: area.width.saturating_sub(2), height: 1 };
+        let masked = !request.fields[index].echo;
+        draw_input(frame, field, &prompt.inputs[index], index == prompt.focus, masked);
+    }
 }
 
 fn help() -> Vec<String> {
@@ -430,6 +500,18 @@ fn draw_input(frame: &mut Frame<'_>, area: Rect, input: &Input, focused: bool, m
     if focused {
         frame.set_cursor_position(Position { x: area.x + column, y: area.y });
     }
+}
+
+fn draw_scrolled(
+    theme: Theme,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    mut lines: Vec<Line<'_>>,
+    scroll: u16,
+) {
+    let furthest = lines.len().saturating_sub(area.height.into());
+    let lines = lines.split_off(furthest.min(scroll.into()));
+    draw_lines(theme, frame, area, lines);
 }
 
 /// Draws lines from the top, and says so if they do not all fit.
@@ -463,7 +545,9 @@ fn wrapped(
     width: usize,
     style: Style,
 ) -> impl Iterator<Item = Line<'static>> + use<> {
-    wrapped_at(if label.is_empty() { 0 } else { LABEL_WIDTH }, label, value, width, style)
+    // Two columns, unless the label needs more.
+    let column = if label.is_empty() { 0 } else { LABEL_WIDTH.max(Line::raw(label).width() + 1) };
+    wrapped_at(column, label, value, width, style)
 }
 
 /// A label and a value in two columns, with the value continuing below itself.

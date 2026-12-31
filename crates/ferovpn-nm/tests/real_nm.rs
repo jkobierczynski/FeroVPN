@@ -16,11 +16,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferovpn_core::backend::{Action, Backend, Permission};
-use ferovpn_core::profile::{ConnState, Kind, Profile, ProfileChange, ProfileId};
-use ferovpn_core::wireguard::Secret;
-use ferovpn_core::{Error, SaveError, Verification, conf};
+use ferovpn_core::openvpn::{Keeper, KeyFile, OvpnProfile, Password};
+use ferovpn_core::profile::{
+    Config, ConnState, Draft, Kind, Profile, ProfileChange, ProfileEntry, ProfileId,
+};
+use ferovpn_core::wireguard::{Secret, WgProfile};
+use ferovpn_core::{Error, SaveError, Verification, conf, import};
 use ferovpn_nm::{Edit, NetworkManager, Settings};
-use zbus::wire::{OwnedObjectPath, OwnedVariant, Variant};
+use futures_util::{FutureExt, StreamExt};
+use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 use zbus::{Connection, interface};
 
 const NM: &str = "org.freedesktop.NetworkManager";
@@ -395,6 +399,143 @@ PublicKey = TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=
 AllowedIPs = 10.78.0.0/24
 ";
 
+fn wireguard(draft: &mut Draft) -> &mut WgProfile {
+    let Config::WireGuard(profile) = &mut draft.config else { panic!("another type") };
+    profile
+}
+
+fn openvpn(draft: &mut Draft) -> &mut OvpnProfile {
+    let Config::OpenVpn(profile) = &mut draft.config else { panic!("another type") };
+    profile
+}
+
+/// Older plugins do not know every setting. Those are left out, and reported.
+fn unsupported(verification: &Verification) -> Vec<String> {
+    let names = match verification {
+        Verification::Exact => Vec::new(),
+        Verification::Differs(names) => names.clone(),
+        Verification::Unavailable(reason) => panic!("{reason}"),
+    };
+    assert!(names.iter().all(|name| name == "vpn.data.data-ciphers"), "{names:?}");
+    names
+}
+
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn an_openvpn_file_becomes_a_profile() {
+    let daemon = Daemon::start().await;
+    let nm = daemon.nm();
+    let text = include_str!("../../ferovpn-core/testdata/office.ovpn");
+    let import = import::parse(text, "office", None, None);
+    let mut draft = import.draft;
+    openvpn(&mut draft).user = "jdoe".into();
+    let saved = nm.save(&ProfileChange::Create(draft.clone())).await.unwrap();
+    let left_out = unsupported(&saved.verification);
+
+    // The keys are in files that only the user can read, and NetworkManager has the paths.
+    let original = nm.read(&saved.id).await.unwrap();
+    let mut stored = original.draft().unwrap();
+    let (new, old) = (openvpn(&mut stored), openvpn(&mut draft));
+    let folder = std::env::home_dir().unwrap().join(".cert/ferovpn").join(&saved.id.0);
+    for (new, old) in new.files_mut().zip(old.files_mut()) {
+        use std::os::unix::fs::PermissionsExt;
+        let KeyFile::Path(path) = &*new else { panic!("{new:?}") };
+        let KeyFile::Inline { content, .. } = &*old else { panic!("{old:?}") };
+        assert!(path.starts_with(&folder), "{path:?}");
+        assert_eq!(std::fs::read(path).unwrap(), **content);
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        *old = new.clone();
+    }
+    // These exist only while importing.
+    old.routes.clear();
+    old.options.clear();
+    if !left_out.is_empty() {
+        old.data_ciphers.clear();
+    }
+    assert_eq!(new, old);
+
+    // A stored password, another gateway, and back to being asked.
+    let update = |original: &ProfileEntry, draft: &Draft| ProfileChange::Update {
+        original: Box::new(original.clone()),
+        draft: draft.clone(),
+    };
+    let before = daemon.snapshot(&saved.id.0).await;
+    let profile = openvpn(&mut stored);
+    profile.code = None;
+    profile.password = Password::Stored("hunter2".to_owned().into());
+    profile.gateways.truncate(1);
+    let change = update(&original, &stored);
+    assert_eq!(nm.save(&change).await.unwrap().verification, Verification::Exact);
+    let after = daemon.snapshot(&saved.id.0).await;
+    let names = ["no-secret", "password-flags", "remote"].map(|name| format!("vpn.data.{name}"));
+    let mut expected = BTreeSet::from(names);
+    expected.insert("vpn.secrets.password".to_owned());
+    assert_eq!(before.changes(&after), expected);
+
+    let original = nm.read(&saved.id).await.unwrap();
+    assert_eq!(original.draft().unwrap(), stored);
+    openvpn(&mut stored).password = Password::Ask;
+    let change = update(&original, &stored);
+    assert_eq!(nm.save(&change).await.unwrap().verification, Verification::Exact);
+    let after = daemon.snapshot(&saved.id.0).await;
+    assert_eq!(strings(&after.secrets, "vpn", "secrets"), Strings::new());
+
+    nm.delete(&saved.id).await.unwrap();
+    assert!(!folder.exists());
+}
+
+/// Otherwise any program on the bus could make FeroVPN ask for a password.
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn only_networkmanager_can_ask_for_passwords() {
+    let own = Connection::system().await.unwrap();
+    let name = own.unique_name().unwrap().to_owned();
+    let mut requests = NetworkManager::new(own).secret_requests(None).await.unwrap();
+
+    let stranger = Connection::system().await.unwrap();
+    let section = |entries: &[(&str, &str)]| -> HashMap<String, Variant<'static>> {
+        let owned = entries.iter().map(|(k, v)| (k.to_string(), Variant::from(v.to_string())));
+        owned.collect()
+    };
+    let connection = HashMap::from([
+        ("connection", section(&[("uuid", GNOME_OPENVPN), ("id", "office")])),
+        ("vpn", section(&[("service-type", "org.freedesktop.NetworkManager.openvpn")])),
+    ]);
+    let hints = ["password"];
+    let body = (connection, ObjectPath::try_from("/x").unwrap(), "vpn", &hints[..], 1u32);
+    let interface = "org.freedesktop.NetworkManager.SecretAgent";
+    let path = "/org/freedesktop/NetworkManager/SecretAgent";
+    let result = stranger.call_method(Some(&name), path, Some(interface), "GetSecrets", &body);
+    let error = result.await.unwrap_err().to_string();
+    assert!(error.contains("NotAuthorized"), "{error}");
+    assert!(requests.next().now_or_never().is_none());
+}
+
+/// A keyring stays the keyring's, unless the user types a password here.
+#[tokio::test]
+#[ignore = "needs a private NetworkManager"]
+async fn openvpn_profiles_of_other_programs_keep_their_keyring() {
+    let daemon = Daemon::start().await;
+    let nm = daemon.nm();
+    for uuid in [GNOME_OPENVPN, KDE_OPENVPN] {
+        let id = ProfileId(uuid.to_owned());
+        let original = nm.read(&id).await.unwrap();
+        let old = original.draft().unwrap();
+        let mut new = old.clone();
+        assert_eq!(openvpn(&mut new).password, Password::Kept(Keeper::Keyring));
+        openvpn(&mut new).mtu = Some(1390);
+        let before = daemon.snapshot(uuid).await;
+        for (draft, changes) in [(new, &["vpn.data.tunnel-mtu"][..]), (old, &[])] {
+            let original = Box::new(nm.read(&id).await.unwrap());
+            let saved = nm.save(&ProfileChange::Update { original, draft }).await.unwrap();
+            assert_eq!(saved.verification, Verification::Exact);
+            // This also compares the keyring.
+            let expected = changes.iter().map(ToString::to_string).collect();
+            assert_eq!(before.changes(&daemon.snapshot(uuid).await), expected);
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs a private NetworkManager"]
 async fn a_profile_can_be_created_edited_and_deleted() {
@@ -408,14 +549,14 @@ async fn a_profile_can_be_created_edited_and_deleted() {
 
     let original = nm.read(&saved.id).await.unwrap();
     let mut read = original.draft().unwrap();
-    read.wireguard.peers.iter_mut().for_each(|peer| peer.stored_as = None);
+    wireguard(&mut read).peers.iter_mut().for_each(|peer| peer.stored_as = None);
     assert_eq!(read, draft);
 
     // One peer goes, one gets another key, one is new, and IPv4 is given up.
     let mut wanted = original.draft().unwrap();
     wanted.name = "renamed".into();
     wanted.autoconnect = true;
-    let wireguard = &mut wanted.wireguard;
+    let wireguard = wireguard(&mut wanted);
     wireguard.addresses.retain(|net| net.addr().is_ipv6());
     wireguard.dns.retain(|server| server.address().is_ipv6());
     wireguard.routes = true;
@@ -431,12 +572,13 @@ async fn a_profile_can_be_created_edited_and_deleted() {
         ProfileChange::Update { original: Box::new(original.clone()), draft: wanted.clone() };
     assert_eq!(nm.save(&change).await.unwrap().verification, Verification::Exact);
     let mut stored = nm.read(&saved.id).await.unwrap().draft().unwrap();
-    let preshared = |draft: &ferovpn_core::profile::Draft| {
-        draft.wireguard.peers.iter().map(|p| p.preshared_key.known().is_some()).collect::<Vec<_>>()
+    let preshared = |draft: &Draft| {
+        let peers = &draft.config.wireguard().unwrap().peers;
+        peers.iter().map(|p| p.preshared_key.known().is_some()).collect::<Vec<_>>()
     };
     assert_eq!(preshared(&stored), [true, false]);
     for draft in [&mut stored, &mut wanted] {
-        draft.wireguard.peers.iter_mut().for_each(|peer| peer.stored_as = None);
+        self::wireguard(draft).peers.iter_mut().for_each(|peer| peer.stored_as = None);
     }
     assert_eq!(stored, wanted);
 
@@ -485,7 +627,7 @@ async fn unread_changes_do_not_block_other_calls() {
         }
     };
     tokio::time::timeout(Duration::from_secs(30), many_changes).await.expect("the bus is blocked");
-    futures_util::StreamExt::next(&mut changes).await.expect("a change was announced");
+    changes.next().await.expect("a change was announced");
 }
 
 #[tokio::test]
@@ -500,7 +642,7 @@ async fn a_tunnel_goes_up_and_down() {
         println!("SKIPPED: this kernel has no WireGuard");
         return;
     }
-    let event = futures_util::StreamExt::next(&mut changes);
+    let event = changes.next();
     tokio::time::timeout(Duration::from_secs(1), event).await.expect("a change was announced");
 
     let status = nm.statuses().await.unwrap().remove(&id).unwrap();

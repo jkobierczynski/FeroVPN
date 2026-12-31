@@ -72,3 +72,14 @@ pub(crate) trait SettingsConnection {
     #[zbus(property(emits_changed_signal = "false"))]
     fn flags(&self) -> zbus::Result<u32>;
 }
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager.AgentManager",
+    default_service = "org.freedesktop.NetworkManager",
+    default_path = "/org/freedesktop/NetworkManager/AgentManager"
+)]
+pub(crate) trait AgentManager {
+    fn register(&self, identifier: &str) -> zbus::Result<()>;
+    fn register_with_capabilities(&self, identifier: &str, capabilities: u32) -> zbus::Result<()>;
+    fn unregister(&self) -> zbus::Result<()>;
+}

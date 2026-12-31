@@ -5,11 +5,14 @@
 //! is the only way this crate changes a profile, and it follows section 7.2 of the
 //! specification to make that impossible.
 
+mod agent;
 mod backend;
 mod client;
 mod dbus;
 mod edit;
+mod key_files;
 pub mod openconnect;
+mod openvpn;
 mod plugins;
 mod settings;
 mod wireguard;

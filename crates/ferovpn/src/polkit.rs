@@ -34,10 +34,16 @@ impl TerminalAgent {
     }
 
     /// Starts an agent if this terminal may have to ask for a password.
-    pub async fn if_needed(backend: &dyn Backend, action: Action) -> Option<Self> {
-        let has_terminal = std::fs::File::open("/dev/tty").is_ok();
-        let ask = has_terminal && backend.permission(action).await.ok()? == Permission::Ask;
-        if ask { Self::start().await } else { None }
+    pub async fn if_needed(backend: &dyn Backend, actions: &[Action]) -> Option<Self> {
+        if std::fs::File::open("/dev/tty").is_err() {
+            return None;
+        }
+        for action in actions {
+            if matches!(backend.permission(*action).await, Ok(Permission::Ask)) {
+                return Self::start().await;
+            }
+        }
+        None
     }
 }
 

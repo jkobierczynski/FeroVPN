@@ -132,7 +132,7 @@ fn dns_servers(settings: &Settings, family: Family) -> Option<Vec<DnsServer>> {
 }
 
 /// A complete new profile.
-pub(crate) fn new_settings(draft: &Draft, uuid: &str) -> Settings {
+pub(crate) fn new_settings(draft: &Draft, profile: &WgProfile, uuid: &str) -> Settings {
     let mut settings = Settings::default();
     let connection = settings.section_mut("connection");
     connection.insert("uuid".to_owned(), value(uuid));
@@ -142,27 +142,21 @@ pub(crate) fn new_settings(draft: &Draft, uuid: &str) -> Settings {
         let section = settings.section_mut(family.section());
         section.insert("method".to_owned(), value("disabled"));
     }
-    let empty = Draft {
-        name: String::new(),
-        autoconnect: draft.autoconnect,
-        wireguard: WgProfile::default(),
-    };
-    for edit in edits(&settings, &empty, draft) {
+    let nothing = WgProfile::default();
+    let empty = Draft { name: String::new(), ..draft.clone() };
+    for edit in edits(&settings, (&empty, &nothing), (draft, profile)) {
         edit.apply(&mut settings).expect("these edits fit a new profile");
     }
     settings
 }
 
 /// What has to change in `settings` to turn `old` into `new`, and nothing more.
-pub(crate) fn edits(settings: &Settings, old: &Draft, new: &Draft) -> Vec<Edit> {
-    let mut edits = Edits(Vec::new());
-    if old.name != new.name {
-        edits.set("connection", "id", value(new.name.as_str()));
-    }
-    if old.autoconnect != new.autoconnect {
-        edits.set("connection", "autoconnect", value(new.autoconnect));
-    }
-    let (old, new) = (&old.wireguard, &new.wireguard);
+pub(crate) fn edits(
+    settings: &Settings,
+    (old_draft, old): (&Draft, &WgProfile),
+    (new_draft, new): (&Draft, &WgProfile),
+) -> Vec<Edit> {
+    let mut edits = Edits(common_edits(old_draft, new_draft));
     if old.interface != new.interface {
         edits.set("connection", "interface-name", value(new.interface.as_str()));
     }
@@ -187,6 +181,18 @@ pub(crate) fn edits(settings: &Settings, old: &Draft, new: &Draft) -> Vec<Edit> 
         address_edits(settings, family, old, new, &mut edits);
     }
     peer_edits(old, new, &mut edits);
+    edits.0
+}
+
+/// Changes that every type of profile can have.
+pub(crate) fn common_edits(old: &Draft, new: &Draft) -> Vec<Edit> {
+    let mut edits = Edits(Vec::new());
+    if old.name != new.name {
+        edits.set("connection", "id", value(new.name.as_str()));
+    }
+    if old.autoconnect != new.autoconnect {
+        edits.set("connection", "autoconnect", value(new.autoconnect));
+    }
     edits.0
 }
 
@@ -344,7 +350,7 @@ fn old_dns_form(servers: &[DnsServer]) -> OwnedVariant {
     if v6.is_empty() { value(v4) } else { value(v6) }
 }
 
-fn value<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
+pub(crate) fn value<'a>(value: impl Into<Variant<'a>>) -> OwnedVariant {
     value.into().try_into_owned().expect("settings hold no fds")
 }
 
@@ -367,13 +373,23 @@ fn strings(value: Option<&OwnedVariant>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use ferovpn_core::key::PublicKey;
+    use ferovpn_core::profile::Config;
     use proptest::prelude::*;
     use proptest::sample::subsequence;
 
     use super::*;
 
-    fn draft(wireguard: WgProfile) -> Draft {
-        Draft { name: "x".into(), autoconnect: true, wireguard }
+    fn draft() -> Draft {
+        let config = Config::WireGuard(WgProfile::default());
+        Draft { name: "x".into(), autoconnect: true, config }
+    }
+
+    fn new_settings(profile: &WgProfile) -> Settings {
+        super::new_settings(&draft(), profile, "id")
+    }
+
+    fn edits(settings: &Settings, old: &WgProfile, new: &WgProfile) -> Vec<Edit> {
+        super::edits(settings, (&draft(), old), (&draft(), new))
     }
 
     fn keys() -> &'static [PublicKey] {
@@ -464,12 +480,12 @@ mod tests {
     proptest! {
         #[test]
         fn edits_turn_one_profile_into_another((first, second) in two_profiles()) {
-            let mut settings = new_settings(&draft(first.clone()), "id");
+            let mut settings = new_settings(&first);
             let read = from_settings(&settings).unwrap();
             prop_assert_eq!(stored(read.clone()), stored(first));
-            prop_assert!(edits(&settings, &draft(read.clone()), &draft(read.clone())).is_empty());
+            prop_assert!(edits(&settings, &read, &read).is_empty());
 
-            for edit in edits(&settings, &draft(read), &draft(second.clone())) {
+            for edit in edits(&settings, &read, &second) {
                 edit.apply(&mut settings).unwrap();
             }
             prop_assert_eq!(stored(from_settings(&settings).unwrap()), stored(second.clone()));
@@ -487,9 +503,9 @@ mod tests {
             stored_as: Some(keys()[stored]),
             ..WgPeer::default()
         };
-        let with = |peers| draft(WgProfile { peers, ..WgProfile::default() });
+        let with = |peers| WgProfile { peers, ..WgProfile::default() };
         let before = with(vec![peer(0, 0), peer(1, 1)]);
-        let mut settings = new_settings(&before, "id");
+        let mut settings = new_settings(&before);
         let set = |peer: usize, name: &str| Edit::SetPeer {
             public_key: keys()[peer].to_string(),
             key: "future".into(),
@@ -512,7 +528,7 @@ mod tests {
 
     #[test]
     fn hidden_secrets_are_left_alone() {
-        let old = draft(WgProfile { private_key: Secret::Hidden, ..WgProfile::default() });
+        let old = WgProfile { private_key: Secret::Hidden, ..WgProfile::default() };
         assert!(edits(&Settings::default(), &old, &old).is_empty());
     }
 }

@@ -1,0 +1,28 @@
+---
+source: crates/ferovpn/src/tui/tests.rs
+expression: screen(&app)
+---
+"┌ Import ────────────────────────────────────────────────────── NetworkManager ┐"
+"│ Password                  asked every time                                   │"
+"│ One-time code             yes: Enter your code                               │"
+"│ CA certificate            (in the imported file)                             │"
+"│ Certificate               (in the imported file)                             │"
+"│ Private key               (in the imported file)                             │"
+"│ Private key password      asked if the key has one                           │"
+"│ TLS key type              tls-auth                                           │"
+"│ TLS key                   (in the imported file), direction 1                │"
+"│ Data ciphers              AES-256-GCM, AES-128-GCM, AES-256-CBC              │"
+"│ Fallback cipher           AES-256-CBC                                        │"
+"│ Digest                    SHA256                                             │"
+"│ Compression               none                                               │"
+"│ MTU                       1400                                               │"
+"│ Require server cert.      yes                                                │"
+"│ Server name               name:vpn.example.com                               │"
+"│ All traffic               yes                                                │"
+"│ Extra routes              10.8.0.0/16, fd00::/64                             │"
+"│ Other options             float yes, ping 10, ping-restart 60,               │"
+"│                           tls-version-min 1.2                                │"
+"│ Autoconnect               no                                                 │"
+"│──────────────────────────────────────────────────────────────────────────────│"
+"│ Enter save  e edit first  Up, Down scroll  Esc back                          │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

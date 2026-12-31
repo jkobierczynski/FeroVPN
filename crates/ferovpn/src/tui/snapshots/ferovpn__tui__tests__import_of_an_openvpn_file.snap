@@ -1,0 +1,28 @@
+---
+source: crates/ferovpn/src/tui/tests.rs
+expression: screen(&app)
+---
+"┌ Import ────────────────────────────────────────────────────── NetworkManager ┐"
+"│ These settings are not carried over:                                         │"
+"│   Line 13     up /etc/openvpn/update-resolv-conf                             │"
+"│   Line 14     x-token                                                        │"
+"│   Line 15     route 10.9.0.0 255.255.0.0 net_gateway                         │"
+"│                                                                              │"
+"│ Warning: User: not set, so the server gets your login name on this computer  │"
+"│                                                                              │"
+"│ Name                      office                                             │"
+"│ Gateways                  vpn.example.com:1194:udp,                          │"
+"│                           vpn2.example.com:443:tcp, [2001:db8::1]:1195:udp6  │"
+"│ Protocol                  UDP                                                │"
+"│ Authentication            password and certificate                           │"
+"│ Password                  asked every time                                   │"
+"│ One-time code             yes: Enter your code                               │"
+"│ CA certificate            (in the imported file)                             │"
+"│ Certificate               (in the imported file)                             │"
+"│ Private key               (in the imported file)                             │"
+"│ Private key password      asked if the key has one                           │"
+"│ TLS key type              tls-auth                                           │"
+"│ (more)                                                                       │"
+"│──────────────────────────────────────────────────────────────────────────────│"
+"│ Enter save  e edit first  Up, Down scroll  Esc back                          │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

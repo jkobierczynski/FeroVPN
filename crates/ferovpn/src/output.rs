@@ -1,8 +1,11 @@
 //! Profiles and connections as text and as JSON.
 
 use ferovpn_core::check::{Finding, Level};
+use ferovpn_core::openvpn::{
+    Auth, Compression, Keeper, KeyFile, OvpnProfile, Password, SharedKey, TlsKind,
+};
 use ferovpn_core::profile::{ConnState, Profile, ProfileEntry, Status, Traffic};
-use ferovpn_core::review::{join, yes_no};
+use ferovpn_core::review::{join, openvpn_values, yes_no};
 use ferovpn_core::t;
 use ferovpn_core::text::clean;
 use ferovpn_core::wireguard::{Secret, WgProfile};
@@ -49,6 +52,11 @@ pub fn details(entry: &ProfileEntry, status: &Status) -> Vec<(String, String)> {
     rows.push((t!("field-autoconnect"), yes_no(entry.autoconnect)));
     match &entry.profile {
         Profile::WireGuard(profile) => rows.extend(wireguard(profile)),
+        Profile::OpenVpn(profile) => {
+            let values = openvpn_values(profile).into_iter();
+            let set = values.filter(|(_, value)| !value.is_empty());
+            rows.extend(set.map(|(field, value)| (field.label(), value)));
+        }
         Profile::Other { gateway, user, .. } => {
             rows.extend(gateway.clone().map(|gateway| (t!("label-gateway"), gateway)));
             rows.extend(user.clone().map(|user| (t!("label-user"), user)));
@@ -139,6 +147,7 @@ pub fn json_details(entry: &ProfileEntry, status: &Status) -> Value {
     let mut value = json_entry(entry, status);
     match &entry.profile {
         Profile::WireGuard(profile) => value["wireguard"] = json_wireguard(profile),
+        Profile::OpenVpn(profile) => value["openvpn"] = json_openvpn(profile),
         Profile::Other { gateway, user, .. } => {
             value["gateway"] = json!(gateway);
             value["user"] = json!(user);
@@ -175,6 +184,51 @@ fn json_wireguard(profile: &WgProfile) -> Value {
         "firewall_mark": profile.firewall_mark,
         "routes": profile.routes,
         "peers": peers,
+    })
+}
+
+fn json_openvpn(profile: &OvpnProfile) -> Value {
+    fn file(file: &Option<KeyFile>) -> Option<String> {
+        file.as_ref().map(ToString::to_string)
+    }
+    let shared = |key: &SharedKey| json!({ "file": file(&key.file), "direction": key.direction });
+    let password = |password: &Password| match password {
+        Password::Ask => "ask",
+        Password::Stored(_) | Password::Kept(Keeper::System | Keeper::FirstAnswer) => "system",
+        Password::Kept(Keeper::Keyring) => "keyring",
+        Password::Kept(Keeper::NotRequired) => "not-required",
+    };
+    let word = |word: &str| (!word.is_empty()).then(|| word.to_owned());
+    let auth = profile.auth;
+    json!({
+        "gateways": profile.gateways.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "port": profile.port,
+        "protocol": if profile.tcp { "tcp" } else { "udp" },
+        "authentication": match auth {
+            Auth::Certificate => "certificate",
+            Auth::Password => "password",
+            Auth::Both => "password-and-certificate",
+            Auth::StaticKey => "static-key",
+        },
+        "password": auth.has_password().then(|| password(&profile.password)),
+        "user": word(&profile.user),
+        "one_time_code": auth.has_password() && profile.code.is_some(),
+        "ca": file(&profile.ca),
+        "certificate": file(&profile.certificate),
+        "key": file(&profile.key),
+        "key_password": auth.has_certificate().then(|| password(&profile.key_password)),
+        "static_key": shared(&profile.static_key),
+        "tls_key_type": (profile.tls_kind != TlsKind::None).then(|| profile.tls_kind.to_string()),
+        "tls_key": shared(&profile.tls_key),
+        "data_ciphers": profile.data_ciphers,
+        "cipher": word(&profile.cipher),
+        "digest": word(&profile.digest),
+        "compression": (profile.compression != Compression::Unset)
+            .then(|| profile.compression.to_string()),
+        "mtu": profile.mtu,
+        "server_certificate": profile.server_certificate,
+        "server_name": profile.server_name.as_ref().map(ToString::to_string),
+        "all_traffic": profile.all_traffic,
     })
 }
 
